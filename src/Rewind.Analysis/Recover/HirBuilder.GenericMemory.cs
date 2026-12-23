@@ -118,18 +118,85 @@ public sealed partial class HirBuilder
     private bool TryEmitRuntimeSizedBlockOp(BlockOp op, ulong address)
     {
         if (!op.IsCopy && !op.Operand.IsConstValue(0)) return false;
-        if (RuntimeSizeOf(op.Size) is not { } type || WholeMemoryLocation(op.Destination, type) is not { } target)
-            return false;
-        HExpr value;
-        if (op.IsCopy)
+        if (RuntimeSizeOf(op.Size) is not { } type) return false;
+        if (WholeMemoryLocation(op.Destination, type) is { } target)
         {
-            if (WholeMemoryLocation(op.Operand, type) is not { } source) return false;
-            value = source;
+            HExpr value;
+            if (op.IsCopy)
+            {
+                if (WholeMemoryLocation(op.Operand, type) is not { } source) return false;
+                value = source;
+            }
+            else value = DefaultOf(type);
+            // One complete managed value is loaded before it is stored, so identical/overlapping storage does
+            // not turn into a sequence of field writes that can overwrite a later source read.
+            Emit(new HAssign(target, value), address);
+            return true;
         }
-        else value = DefaultOf(type);
-        // One complete managed value is loaded before it is stored, so identical/overlapping storage does
-        // not turn into a sequence of field writes that can overwrite a later source read.
-        Emit(new HAssign(target, value), address);
+        if (Open(type)) return false;
+        if (IsReference(type))
+        {
+            if (op.IsCopy && WholeMemoryLocation(op.Operand, type) is { } refSrc &&
+                IsFrameAddress(op.Destination, out int refFrame))
+            {
+                if (TryRefineZeroedReferenceFrameSlot(refFrame, type))
+                    return false;
+            }
+            return false;
+        }
+        if (_p.Layouts.SizeOf(type) is { Known: true, Size: > 0 and <= BlockCopies.Largest } layout)
+        {
+            return op.IsCopy
+                ? TryEmitCopy(op.Destination, op.Operand, layout.Size, address, quiet: false)
+                : TryEmitFill(op.Destination, layout.Size, address, quiet: false);
+        }
+        return false;
+    }
+
+    // Shared generic code (e.g. List<T>.Enumerator.Current) copies a closed reference T via
+    // memcpy(frame, &field, sizeof(T)) into a stack temporary that was only zero-initialized
+    // (or had no prior frame type at all). Refine that temporary to T for the next build when
+    // no conflicting frame type overlaps and no integer arithmetic uses loads from that slot.
+    private bool TryRefineZeroedReferenceFrameSlot(int frameOffset, TypeSig refType)
+    {
+        if (FrameConflicts.Contains(frameOffset)) return false;
+        if (_frameTypes.TryGetValue(frameOffset, out TypeSig? held) &&
+            held is not PrimitiveSig { Element: Rewind.Runtime.Il2CppTypeEnum.I8 or Rewind.Runtime.Il2CppTypeEnum.U8 })
+            return false;
+        if (_frameTypes.Any(p => p.Key != frameOffset && p.Key < (long)frameOffset + _ptr &&
+                frameOffset < (long)p.Key + Math.Max(1, _p.Layouts.SizeOf(p.Value).Size)))
+            return false;
+        if (RefinedFrameTypes.TryGetValue(frameOffset, out TypeSig? prior) && prior.Key == refType.Key)
+            return false;
+        if (RefinedFrameTypes.Any(p => p.Key != frameOffset && p.Key < (long)frameOffset + _ptr &&
+                frameOffset < (long)p.Key + Math.Max(1, _p.Layouts.SizeOf(p.Value).Size)))
+            return false;
+        // Require every store to this slot to be zero (or an adjacent wide zero store).
+        foreach (Block block in _fn.Blocks)
+        foreach (Node node in block.Nodes)
+        {
+            if (node.Dead || node.Op != Op.Store || !IsFrameAddress(node.In[0], out int at)) continue;
+            int w = node.In[1].Type.Bytes();
+            if (at >= (long)frameOffset + _ptr || (long)at + w <= frameOffset) continue;
+            if (!node.In[1].IsConstValue(0)) return false;
+        }
+        // Require no integer arithmetic on loads from this slot.
+        foreach (Block block in _fn.Blocks)
+        foreach (Node node in block.Nodes)
+        {
+            if (node.Dead || node.Op != Op.Load || node.Type != VT.I64 ||
+                !IsFrameAddress(node.In[0], out int at) || at != frameOffset) continue;
+            if (_uses.TryGetValue(node, out List<Node>? users))
+                foreach (Node user in users)
+                {
+                    if (user.Dead) continue;
+                    if (user.Op is Op.Add or Op.Sub or Op.Mul or Op.DivS or Op.DivU or Op.RemS or Op.RemU
+                        or Op.And or Op.Or or Op.Xor or Op.Shl or Op.ShrS or Op.ShrU or Op.Neg or Op.Not)
+                        return false;
+                }
+        }
+        RefinedFrameTypes[frameOffset] = refType;
+        FrameTypesRefined = true;
         return true;
     }
 

@@ -1964,6 +1964,17 @@ public sealed partial class HirBuilder
                 s = Eval(input);
                 RememberArrayAddressInput(phi, index, s);
                 if (s is SJunk) continue;
+                // A ref-T phi merging a field/local reference with an array element address (`&arr[i]`):
+                // take the managed element address (`ldelema`) instead of lowering SArrayAddress as data.
+                if (variable.Type is ByRefSig { ElementType: var refElement } &&
+                    s is SArrayAddress arrayAddr &&
+                    DeferredArrayPlace(arrayAddr, -1) is PLocation { Location: HElement elemLoc } &&
+                    elemLoc.Type?.Key == refElement.Key)
+                {
+                    copies.Add(new HAssign(new HLocal(variable) { Type = variable.Type },
+                        new HAddressOf(elemLoc) { Type = variable.Type }));
+                    continue;
+                }
                 // A copy of an object no constructor has run on yet (see SNewObject.CopiedEarly).
                 if (!NoEarlyCopiedObjects && s is SNewObject { Constructed: false } raw) raw.CopiedEarly = true;
                 // What cannot be said about the value as the merged value's copy (a class pointer is no data) is

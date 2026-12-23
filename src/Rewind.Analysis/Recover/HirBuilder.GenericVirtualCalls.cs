@@ -124,7 +124,8 @@ public sealed partial class HirBuilder
             (load.Addr & 3) != 0 || !image.TrySpan(load.Addr, 4, out _) ||
             (image.U32(load.Addr) & 0xFFC00000u) != 0x79400000u ||
             !MetadataAddress(load.In[0], out Node? descriptor, out long offset) ||
-            offset != 9 * _ptr + 8 || MergedMetadata(descriptor!) is not SMethod method ||
+            offset != 9 * _ptr + 8 ||
+            (descriptor!.Op == Op.Phi ? MergedMetadata(descriptor) : MetadataProjection(descriptor, _ => null)) is not SMethod method ||
             !method.Method.HasSlot) return null;
         return method;
     }

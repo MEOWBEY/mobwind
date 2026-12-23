@@ -2514,10 +2514,14 @@ public sealed partial class HirBuilder
         MethodDef first = ways[0];
         foreach (MethodDef m in ways)
             if (m.Parameters.Length != first.Parameters.Length || m.ReturnType.Key != first.ReturnType.Key ||
-                m.Parameters.Zip(first.Parameters).Any(p => p.First.Type.Key != p.Second.Type.Key))
+                m.Parameters.Zip(first.Parameters).Any(p => p.First.Type.Key != p.Second.Type.Key &&
+                    (NoJoinedDispatchParameters || !IsReference(p.First.Type) || !IsReference(p.Second.Type) ||
+                     p.First.Type is GenericParamSig || p.Second.Type is GenericParamSig)))
                 return null;
         return ways;
     }
+
+    private static readonly bool NoJoinedDispatchParameters = Environment.GetEnvironmentVariable("REWIND_NO_JOINED_DISPATCH_PARAMETERS") != null;
 
     private static readonly bool NoNestedMergedTargets = Environment.GetEnvironmentVariable("REWIND_NO_NESTED_MERGED_TARGETS") != null;
 

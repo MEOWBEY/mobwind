@@ -52,7 +52,15 @@ public sealed partial class HirBuilder
             int elementSize = FixedArrayElementSize(type);
             HExpr? added;
             if (elementSize > 0)
-                added = parts.Scale == elementSize ? WideIndexValue(parts.Index) : ScaledIndex(parts.Index, parts.Scale, elementSize);
+            {
+                if (parts.Scale == elementSize) added = WideIndexValue(parts.Index);
+                else if (parts.Scale == 1 && UnwrapScaledByteOffset(parts.Index, elementSize, out Node? elemIndex, out long extraOffset))
+                {
+                    parts = parts with { Offset = unchecked(parts.Offset + extraOffset) };
+                    added = WideIndexValue(elemIndex);
+                }
+                else added = ScaledIndex(parts.Index, parts.Scale, elementSize);
+            }
             else if (parts.Scale == 1 && RuntimeSizeOf(parts.Index) is { } stride && stride.Key == type.ElementType.Key)
                 added = new HConst(1L, _long);
             else added = RuntimeArrayElementPlace(array, type.ElementType,
@@ -63,6 +71,56 @@ public sealed partial class HirBuilder
         }
         return new SArrayAddress(array, type, index, unchecked((prior?.Offset ?? 0) + parts.Offset),
             prior?.OwnerNode ?? (prior == null ? parts.Base : null), prior?.OwnerIdentity ?? parts.Base);
+    }
+
+    // Handles a materialized pure byte displacement such as `t = (long)i * 44 + 32` added to
+    // an array reference (common for RaycastHit[] loops where the offset is shared across accesses).
+    private bool UnwrapScaledByteOffset(Node node, int elementSize, out Node index, out long constantOffset)
+    {
+        index = null!;
+        constantOffset = 0;
+        if (elementSize <= 0 || node.Dead || node.Type != VT.I64) return false;
+        long total = 0;
+        Node? found = null;
+        var pending = new Stack<(Node Node, long Scale)>();
+        pending.Push((node, 1));
+        int budget = 32;
+        while (pending.Count > 0)
+        {
+            if (--budget < 0) return false;
+            var (cur, k) = pending.Pop();
+            if (cur.Dead || cur.Type != VT.I64) return false;
+            if (cur.IsConst)
+            {
+                try { total = checked(total + checked(IrBuilder.SImm(cur) * k)); }
+                catch (OverflowException) { return false; }
+                continue;
+            }
+            if (cur.Op == Op.Add && cur.In.Length == 2)
+            { pending.Push((cur.In[0], k)); pending.Push((cur.In[1], k)); continue; }
+            if (cur.Op == Op.Sub && cur.In.Length == 2)
+            { pending.Push((cur.In[0], k)); pending.Push((cur.In[1], unchecked(-k))); continue; }
+            if (cur.Op == Op.Mul && cur.In.Length == 2 && (cur.In[0].IsConst || cur.In[1].IsConst))
+            {
+                int ci = cur.In[1].IsConst ? 1 : 0;
+                try { pending.Push((cur.In[1 - ci], checked(k * IrBuilder.SImm(cur.In[ci])))); }
+                catch (OverflowException) { return false; }
+                continue;
+            }
+            if (cur.Op == Op.Shl && cur.In.Length == 2 && cur.In[1].IsConst && cur.In[1].UImm < 32)
+            {
+                try { pending.Push((cur.In[0], checked(k << (int)cur.In[1].UImm))); }
+                catch (OverflowException) { return false; }
+                continue;
+            }
+            if (k != elementSize || found != null) return false;
+            if (cur.Op is not (Op.ZExt or Op.SExt or Op.Phi or Op.Param or Op.Trunc)) return false;
+            found = cur;
+        }
+        if (found == null) return false;
+        index = found;
+        constantOffset = total;
+        return true;
     }
 
     // The object header is accounted for only at a real memory access. In particular, an intermediate
