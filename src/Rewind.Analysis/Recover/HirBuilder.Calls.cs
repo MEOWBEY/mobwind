@@ -3100,10 +3100,103 @@ public sealed partial class HirBuilder
         return null;
     }
 
+    private bool IsDelegateFieldRead(Node? node, HExpr del, string fieldName)
+    {
+        if (node == null || node.Dead) return false;
+        HField? field = null;
+        if (Eval(node) is SVal { Expr: HField direct }) field = direct;
+        else if (Eval(node) is SVal { Expr: HLocal held } && _fieldTemps.TryGetValue(held.Variable, out HField? loaded)) field = loaded;
+        return field != null && field.Field.Name == fieldName && field.Object != null &&
+               (ReferenceEquals(field.Object, del) ||
+                field.Object is HLocal a && del is HLocal b && ReferenceEquals(a.Variable, b.Variable) ||
+                field.Object is HField fa && del is HField fb && ReferenceEquals(fa.Field, fb.Field) &&
+                    ReferenceEquals(fa.Object, fb.Object));
+    }
+
     private void BuildDelegateInvoke(Node call, HExpr del, MethodDef invoke, TypeSig[] classArgs, bool tail)
     {
         MethodAbi abi = _p.Abi.For(invoke, classArgs, []);
         ChosenCalls[call] = (invoke, abi, 0);
+        // Unity 6 IL2CPP can invoke a generic Action<...> delegate through its shared-generic
+        // invoke_impl(method_code, &arg0, &arg1, ..., &argN-1, method) stub: value-type arguments
+        // arrive by stack address in x1..xN (not in float/value registers) and Delegate.method is
+        // passed in x(N+1). Detect this exact calling convention and read/type each argument slot.
+        int paramCount = invoke.Parameters.Length;
+        if (_m.Image.Arch == Rewind.Binary.CpuArch.Arm64 && _ptr == 8 &&
+            abi.Return == ReturnKind.Void && invoke.DeclaringType.GenericParameters.Length > 0 &&
+            classArgs.Length == invoke.DeclaringType.GenericParameters.Length &&
+            paramCount is >= 1 and <= 6 &&
+            IsDelegateFieldRead(IntAt(call, 0), del, "method_code") &&
+            IsDelegateFieldRead(IntAt(call, 1 + paramCount), del, "method"))
+        {
+            TypeSig[] methodArgs = [];
+            TypeSig[] paramTypes = invoke.Parameters
+                .Select(p => _m.Sigs.Substitute(p.Type, classArgs, methodArgs)).ToArray();
+            bool hasValueParam = false;
+            bool sharedOk = true;
+            var paramSizes = new int[paramCount];
+            for (int i = 0; i < paramCount; i++)
+            {
+                Node? argNode = IntAt(call, 1 + i);
+                if (argNode == null) { sharedOk = false; break; }
+                TypeSig pt = paramTypes[i];
+                if (pt.IsValueType)
+                {
+                    hasValueParam = true;
+                    if (!IsFrameAddress(argNode, out _) ||
+                        _p.Layouts.SizeOf(pt) is not { Known: true, Size: > 0 } ptLay)
+                    { sharedOk = false; break; }
+                    paramSizes[i] = ptLay.Size;
+                }
+                else paramSizes[i] = _ptr;
+            }
+            if (sharedOk && hasValueParam)
+            {
+                var sharedAbi = new MethodAbi
+                {
+                    Known = true,
+                    UsesFullySharedRuntime = true,
+                    Return = ReturnKind.Void,
+                    ReturnType = abi.ReturnType,
+                };
+                sharedAbi.Params.Add(new AbiParam(ParamRole.This, -1, del.Type, PassKind.Integer, 0, false, 8));
+                var sharedArgs = new HExpr[paramCount];
+                for (int i = 0; i < paramCount; i++)
+                {
+                    Node argNode = IntAt(call, 1 + i)!;
+                    TypeSig pt = paramTypes[i];
+                    sharedAbi.Params.Add(new AbiParam(ParamRole.Argument, i, pt,
+                        pt.IsValueType ? PassKind.Indirect : PassKind.Integer, 1 + i, false, paramSizes[i]));
+                    if (pt.IsValueType)
+                    {
+                        if (IsFrameAddress(argNode, out int frameOff) && !Open(pt) && Nameable(pt) &&
+                            !_frameTypes.ContainsKey(frameOff) && !FrameConflicts.Contains(frameOff) &&
+                            !_frameTypes.Any(p => p.Key < (long)frameOff + paramSizes[i] && frameOff < (long)p.Key + Math.Max(1, _p.Layouts.SizeOf(p.Value).Size)) &&
+                            !RefinedFrameTypes.Any(p => p.Key != frameOff && p.Key < (long)frameOff + paramSizes[i] && frameOff < (long)p.Key + Math.Max(1, _p.Layouts.SizeOf(p.Value).Size)))
+                        {
+                            RefinedFrameTypes[frameOff] = pt;
+                            FrameTypesRefined = true;
+                        }
+                        HExpr? loc = LocationOf(argNode, pt);
+                        sharedArgs[i] = loc ?? Missing(pt);
+                    }
+                    else sharedArgs[i] = ValueFor(argNode, pt);
+                }
+                sharedAbi.Params.Add(new AbiParam(ParamRole.MethodInfo, -1, null, PassKind.Integer, 1 + paramCount, false, 8));
+                ChosenCalls[call] = (invoke, sharedAbi, 0);
+                var sharedCall = new HCall
+                {
+                    Method = invoke,
+                    DeclaringType = classArgs.Length != 0 ? del.Type : null,
+                    This = del,
+                    Arguments = sharedArgs,
+                    Virtual = true,
+                    Type = abi.ReturnType,
+                };
+                FinishCall(call, sharedCall, abi.Return, abi.ReturnType, tail);
+                return;
+            }
+        }
         var args = new HExpr[invoke.Parameters.Length];
         HExpr? returnLocation = null;
         foreach (AbiParam p in abi.Params)

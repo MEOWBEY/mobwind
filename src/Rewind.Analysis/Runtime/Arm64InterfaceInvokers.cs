@@ -189,12 +189,19 @@ public sealed record Arm64InterfaceInvoker(int IntegerArguments, int SingleArgum
             }
             return null;
         }
-        if (loopCheckIdx < 0 || !slotMoved || frameSize == 0 || !gpSlots.ContainsValue(30) || classReg == 255) return null;
+        if (loopCheckIdx < 0 || frameSize == 0 || !gpSlots.ContainsValue(30) || classReg == 255) return null;
         foreach (byte r in gpMap.Keys) if (!gpSlots.ContainsValue(r)) return null;
         foreach (byte r in fpMap.Keys) if (!fpSlots.Values.Any(v => v.Reg == r)) return null;
         if (objReg is not { } savedObj) return null;
         int i = loopCheckIdx + 1;
         if (i + 12 >= n) return null;
+        // Clang may schedule `mov w2, w0` immediately after `ldrh wCount, [xKlass, #interfaceOffsetsCount]`.
+        if (!slotMoved && IsMovReg(ins[i], out byte earlyDst, out byte earlySrc, out bool early64) &&
+            earlyDst == 2 && earlySrc == 0 && !early64)
+        {
+            slotMoved = true; slotReg = 2; i++;
+        }
+        if (!slotMoved) return null;
 
         if (ins[i] is not { Op: A64Op.Cbz } cbz || cbz.Rd != countReg) return null;
         ulong slowAddr = cbz.Target;

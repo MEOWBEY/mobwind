@@ -18,9 +18,46 @@ public static class ConstantDivisions
     {
         bool changed = false;
         foreach (Block b in fn.Blocks)
-            foreach (Node n in b.Nodes)
+            foreach (Node n in b.Nodes.ToList())
             {
+                if (!NoNarrowedCorrections && !n.Dead && n.Type is VT.I32 or VT.I16 or VT.I8 && n.Op is Op.Add or Op.Sub && n.In.Length == 2 &&
+                    n.In[0] is { Op: Op.Trunc } left && n.In[1] is { Op: Op.Trunc } right && left.In[0].Type == VT.I64 && right.In[0].Type == VT.I64)
+                {
+                    // The correction made after the quotient was narrowed ("(int)(x / d)"): (int)q + (int)(q >>> 63)
+                    // is (int)(q + (q >>> 63)), the narrow bits wrapping alike.
+                    Node wide = fn.NewNode(n.Op, VT.I64, null, left.In[0], right.In[0]);
+                    if (Signed(wide) is var (nx, nd))
+                    {
+                        Node by = fn.NewNode(Op.Const, VT.I64, null);
+                        by.Imm = nd;
+                        Node quotient = fn.NewNode(Op.DivS, VT.I64, b, nx, by);
+                        quotient.Addr = n.Addr;
+                        b.Nodes.Insert(b.Nodes.IndexOf(n), quotient);
+                        n.Op = Op.Trunc;
+                        n.In = [quotient];
+                        changed = true;
+                        continue;
+                    }
+                }
                 if (n.Dead || n.Type != VT.I64 || n.In.Length != 2) continue;
+                // The correction added together with a constant: (q >>> 63) + (q + c) is (q + (q >>> 63)) + c.
+                bool folded = false;
+                if (!NoNarrowedCorrections && n.Op == Op.Add)
+                    for (int k = 0; k < 2 && !folded; k++)
+                        if (n.In[k].Op == Op.ShrU && n.In[k].In[1].IsConstValue(63) && n.In[1 - k] is { Op: Op.Add } plus &&
+                            ReferenceEquals(plus.In[0], n.In[k].In[0]) && plus.In[1].IsConst &&
+                            Signed(fn.NewNode(Op.Add, VT.I64, null, plus.In[0], n.In[k])) is var (cx, cd))
+                        {
+                            Node by = fn.NewNode(Op.Const, VT.I64, null);
+                            by.Imm = cd;
+                            Node quotient = fn.NewNode(Op.DivS, VT.I64, b, cx, by);
+                            quotient.Addr = n.Addr;
+                            b.Nodes.Insert(b.Nodes.IndexOf(n), quotient);
+                            n.In = [quotient, plus.In[1]];
+                            changed = true;
+                            folded = true;
+                        }
+                if (folded) continue;
                 (Node X, ulong D, bool Signed)? found = Signed(n) is var (sx, sd) ? (sx, (ulong)sd, true)
                     : Unsigned(n) is var (ux, ud) ? (ux, ud, false) : null;
                 if (found is not var (x, d, signed)) continue;
@@ -32,6 +69,8 @@ public static class ConstantDivisions
             }
         return changed;
     }
+
+    private static readonly bool NoNarrowedCorrections = Environment.GetEnvironmentVariable("REWIND_NO_NARROWED_CORRECTIONS") != null;
 
     private static bool Shifted(Node n, Op op, int amount, out Node value)
     {
@@ -84,7 +123,7 @@ public static class ConstantDivisions
             if (k < 0 || !MagicProduct(core.In[k], Op.MulHiS, out x, out magic) || !ReferenceEquals(core.In[1 - k], x)) return null;
             added = true;
         }
-        if (!ReferenceEquals(signOf, q) && !ReferenceEquals(signOf, x)) return null;
+        if (!ReferenceEquals(signOf, q) && !ReferenceEquals(signOf, x) && !ReferenceEquals(signOf, core)) return null;
         // The multiplier is used as an unsigned number above 2^63 exactly when x is added back.
         if (((long)magic < 0) != added) return null;
 

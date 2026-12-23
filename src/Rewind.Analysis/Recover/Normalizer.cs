@@ -108,6 +108,8 @@ public sealed partial class Normalizer(ProgramAnalysis program)
             changed |= FoldKnownRgctxInitialization();
             ApplyReplacements();
             FoldKnownClassInitFlags();
+            changed |= RemoveInitFlagStores();
+            ApplyReplacements();
             changed |= NormalizeNullTypeGuards();
             changed |= RemoveGuards();
             changed |= RemoveInlineBarriers();
@@ -665,7 +667,7 @@ public sealed partial class Normalizer(ProgramAnalysis program)
     /// Generated functions keep a "metadata initialized" byte per method. Once the initialization calls are gone
     /// the flag has no purpose; removing the store lets the guarded block fold away.
     /// </summary>
-    private void RemoveInitFlagStores()
+    private bool RemoveInitFlagStores()
     {
         NativeImage image = program.Model.Image;
         HashSet<ulong>? flags = null;
@@ -673,28 +675,42 @@ public sealed partial class Normalizer(ProgramAnalysis program)
         {
             foreach (Node n in b.Nodes)
             {
-                if (n.Op != Op.Store || !n.In[0].IsConst || !n.In[1].IsConstValue(1) || n.In[1].Type != VT.I8) continue;
-                ulong va = (ulong)n.In[0].Imm;
-                if (image.SectionAt(va) is not { IsWritable: true }) continue;
+                if (n.Op != Op.Store || n.In.Length != 2 || n.In[1].Type != VT.I8) continue;
+                bool isOne = n.In[1].IsConstValue(1) || FlagConstant(n.In[1], out ulong v1) && v1 == 1;
+                if (!isOne) continue;
+                ulong va;
+                bool foldedConst = n.In[0].IsConst;
+                if (foldedConst) va = (ulong)n.In[0].Imm;
+                else if (!FlagConstant(n.In[0], out va)) continue;
+                if (image.SectionAt(va) is not { IsWritable: true, IsExecutable: false } sec) continue;
+                // Split adrp+offset flags (e.g. Add(0x5068000, 0xA48)) must lie in zero-initialized .bss
+                // (where IL2CPP allocates s_Il2CppMethodInitialized bytes; managed statics live on the GC heap).
+                if (!foldedConst && ((sec.Flags & SectionFlags.ZeroFill) == 0 || !image.IsMapped(va, 1) || image.U8(va) != 0))
+                    continue;
                 if (program.Model.ResolveUsageSlot(va) != null) continue;
                 n.Dead = true;
                 (flags ??= []).Add(va);
             }
             b.Nodes.RemoveAll(n => n.Dead);
         }
-        if (flags == null) return;
+        if (flags == null) return false;
         // Reading the flag decides between "initialize first" and "go on": with the initialization no part of
         // the program, the function is the "go on" path. The flag reads as set.
         foreach (Block b in _fn.Blocks)
         {
             foreach (Node n in b.Nodes)
             {
-                if (n.Dead || n.Op != Op.Load || n.Type != VT.I8 || !n.In[0].IsConst || !flags.Contains((ulong)n.In[0].Imm)) continue;
+                if (n.Dead || n.Op != Op.Load || n.Type != VT.I8) continue;
+                ulong va;
+                if (n.In[0].IsConst) va = (ulong)n.In[0].Imm;
+                else if (!FlagConstant(n.In[0], out va)) continue;
+                if (!flags.Contains(va)) continue;
                 _replace[n] = _b.Const(VT.I8, 1);
                 n.Dead = true;
             }
             b.Nodes.RemoveAll(n => n.Dead);
         }
+        return true;
     }
 
     /// <summary>

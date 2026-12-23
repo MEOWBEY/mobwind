@@ -52,7 +52,7 @@ public sealed partial class HirBuilder
             !MetadataAddress(classRead.In[0], out Node? array, out long offset) || offset != 0 ||
             !ReferenceEquals(array, klass.Object) || !ReferenceEquals(classRead.Block, node.Block) ||
             !ReferenceDefinitionDominates(classRead, node) || !ArrayObservedNonNull(klass.Object, classRead) ||
-            CapturedRuntimeArrayOperand(klass.Object, classRead) is not HLocal { Type: SzArraySig arrayType } ||
+            CapturedRuntimeArrayOperand(klass.Object, classRead, allowCallResult: true) is not HLocal { Type: SzArraySig arrayType } ||
             arrayType.ContainsGenericParameter || !IsReference(arrayType.ElementType) ||
             RuntimeArrayTypeMethods() == null)
             return null;
@@ -69,8 +69,13 @@ public sealed partial class HirBuilder
             { Op: Op.Proj, Imm: CallResult.IntReturn, In: [{ Op: Op.Call, Dead: false } producer] } &&
             ReferenceDefinitionDominates(producer, use);
         if (node.Dead || (!ordinaryLoad && !savedCallResult) || node.Type.Bytes() != _ptr ||
-            Held(node) || !ReferenceDefinitionDominates(node, use) ||
-            !_capturedValues.TryGetValue(node, out var capture) ||
+            Held(node) || !ReferenceDefinitionDominates(node, use))
+            return null;
+        if (savedCallResult && _sem.TryGetValue(node, out Sem? freshSem) &&
+            freshSem is SNewObject { Constructed: true, Variable: var nv, Type: var nt } &&
+            !nv.AddressTaken && !_phiOfVar.ContainsKey(nv) && ReferenceEquals(nt, nv.Type) && IsReference(nt))
+            return new HLocal(nv) { Type = nt };
+        if (!_capturedValues.TryGetValue(node, out var capture) ||
             capture.Saved is not HLocal saved || saved.Variable.AddressTaken ||
             _phiOfVar.ContainsKey(saved.Variable) ||
             !_sem.TryGetValue(node, out Sem? meaning) || meaning is not SVal { Expr: HLocal current } ||
@@ -98,7 +103,7 @@ public sealed partial class HirBuilder
             !ReferenceEquals(runtime.ClassRead.Block, call.Block) ||
             !ReferenceEquals(runtime.ElementRead.Block, call.Block) ||
             !ReferenceDefinitionDominates(runtime.ElementRead, call) ||
-            CapturedRuntimeArrayOperand(runtime.Array, runtime.ClassRead) is not HLocal array ||
+            CapturedRuntimeArrayOperand(runtime.Array, runtime.ClassRead, allowCallResult: true) is not HLocal array ||
             CapturedRuntimeArrayOperand(subject, runtime.ClassRead, allowCallResult: true) is not HLocal value ||
             RuntimeArrayTypeMethods() is not { } methods ||
             !RuntimeArrayTypeReadWindow(runtime, call))

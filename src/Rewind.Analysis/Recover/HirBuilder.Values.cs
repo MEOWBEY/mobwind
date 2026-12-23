@@ -1667,9 +1667,17 @@ public sealed partial class HirBuilder
                 if (size > 0 && IsPadding(type, remaining, size))
                 {
                     if (_node is { Op: Op.Store })
-                        return OriginalPaddingStore(current, type, remaining, size) is { Type: { } paddingType } padding
-                            ? new PLocation(padding, paddingType)
-                            : new PUnknown("original padding store has no layout-preserving field proof");
+                    {
+                        if (OriginalPaddingStore(current, type, remaining, size) is { Type: { } paddingType } padding)
+                            return new PLocation(padding, paddingType);
+                        // Unaligned zero-stores (e.g. strh wzr / strb wzr) into trailing alignment holes of a
+                        // SequentialLayout struct carry no observable managed state when no explicit layout exists.
+                        if (_node.In.Length == 2 && _node.In[1].IsConstValue(0) &&
+                            type.Definition is { IsValueType: true, IsEnum: false } padDef &&
+                            (padDef.Flags & TypeDef.LayoutMask) == TypeDef.SequentialLayout)
+                            return new PInternal("padding");
+                        return new PUnknown("original padding store has no layout-preserving field proof");
+                    }
                     return new PInternal("padding");
                 }
                 // Padding and then whole fields (a zeroing write that starts in the gap after a bool): the fields,
