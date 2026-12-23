@@ -32,12 +32,26 @@ public sealed partial class HirBuilder
             expected.Add(new(ArgSlotKind.IntReg, index));
         for (int index = 0; index < invoker.SingleArguments; index++)
             expected.Add(new(ArgSlotKind.FloatReg, index * 4));
-        // Whole ABI equality excludes stack parameters, double lanes, x8, and extra GP/HFA words.
+        for (int index = 0; index < invoker.DoubleArguments; index++)
+            expected.Add(new(ArgSlotKind.FloatReg, index * 8));
+        // Whole ABI equality excludes stack parameters, mismatched FP lanes, x8, and extra GP/HFA words.
         if (!expected.SetEquals(ProgramAnalysis.SlotsFrom(abi, _fn.Regs).Slots!)) return false;
+        if (invoker.Int32Mask != 0)
+        {
+            for (int k = 0; k < invoker.IntegerArguments; k++)
+            {
+                if ((invoker.Int32Mask & (1u << k)) == 0) continue;
+                AbiParam? param = abi.Params.FirstOrDefault(p => p.Position == k + 1 && p.Pass == PassKind.Integer && p.Count == 1);
+                if (param?.Type == null || IsReference(param.Type) || param.Type is PointerSig ||
+                    _p.Layouts.SizeOf(param.Type) is not { Known: true, Size: > 0 and <= 4 }) return false;
+            }
+        }
         for (int index = 0; index < invoker.IntegerArguments + 3; index++)
             if (info.Slots.Count(present => present == new ArgSlot(ArgSlotKind.IntReg, index)) != 1) return false;
         for (int index = 0; index < invoker.SingleArguments; index++)
             if (info.Slots.Count(present => present == new ArgSlot(ArgSlotKind.FloatReg, index * 4)) != 1) return false;
+        for (int index = 0; index < invoker.DoubleArguments; index++)
+            if (info.Slots.Count(present => present == new ArgSlot(ArgSlotKind.FloatReg, index * 8)) != 1) return false;
 
         // The adapter obtains the target descriptor itself. A value captured in the caller's x6
         // is not that descriptor and cannot change the exact interface's generic arguments.

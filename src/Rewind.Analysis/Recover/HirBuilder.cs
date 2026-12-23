@@ -1418,6 +1418,40 @@ public sealed partial class HirBuilder
     /// Decides which values get a variable. A value can be folded into its single use when that use is in the
     /// same block and nothing that could change what the value means happens in between.
     /// </summary>
+    private static readonly bool NoAddressSteps = Environment.GetEnvironmentVariable("REWIND_NO_ADDRESS_STEPS") != null;
+
+    /// <summary>
+    /// "object + index * size" kept once for several accesses that each add a constant to it (a read and a write of
+    /// the same element of a fixed buffer field), or for one in another block: no value of its own. Each access takes
+    /// its whole address apart from the start; the step alone names no place. Only where what it is made of cannot
+    /// change before the accesses: arguments, merged values, values made in earlier blocks, constants, and arithmetic
+    /// over those.
+    /// </summary>
+    private bool AddressStepOnly(Node step, Block b)
+    {
+        if (NoAddressSteps || step.Op != Op.Add || step.Type != VT.I64 || step.In[0].IsConst || step.In[1].IsConst) return false;
+        if (!_uses.TryGetValue(step, out List<Node>? users) || users.Count == 0) return false;
+        foreach (Node u in users)
+        {
+            if (u.Op != Op.Add || u.Type != VT.I64 || !(u.In[0].IsConst ^ u.In[1].IsConst) || u.Block == null || u.Block.Phis.Contains(u)) return false;
+            if (!_uses.TryGetValue(u, out List<Node>? through) || through.Count == 0) return false;
+            foreach (Node t in through)
+                if (!((t.Op == Op.Load && ReferenceEquals(t.In[0], u)) || (t.Op == Op.Store && ReferenceEquals(t.In[0], u) && !ReferenceEquals(t.In[1], u))))
+                    return false;
+        }
+        var work = new Stack<Node>();
+        work.Push(step);
+        for (int budget = 32; work.Count > 0;)
+        {
+            if (budget-- <= 0) return false;
+            Node n = work.Pop();
+            if (n.IsConst || n.Op is Op.Param or Op.Phi || !ReferenceEquals(n.Block, b)) continue;
+            if (n.Op is not (Op.Add or Op.Sub or Op.Mul or Op.Shl or Op.ShrS or Op.ShrU or Op.SExt or Op.ZExt or Op.Trunc or Op.And)) return false;
+            foreach (Node input in n.In) work.Push(input);
+        }
+        return true;
+    }
+
     private void DecideMaterialization()
     {
         // Plan on the IR graph, but execute each real producer only at its original block/PC.
@@ -1463,13 +1497,13 @@ public sealed partial class HirBuilder
                 }
                 if (useCount > 1)
                 {
-                    _materialize.Add(n);
+                    if (!AddressStepOnly(n, b)) _materialize.Add(n);
                     continue;
                 }
                 Node user = uses![0];
                 if (user.Op == Op.Phi || !ReferenceEquals(user.Block, b))
                 {
-                    _materialize.Add(n);
+                    if (!AddressStepOnly(n, b)) _materialize.Add(n);
                     continue;
                 }
                 int at = user.IsEffect || _materialize.Contains(user) || user.Op == Op.Proj

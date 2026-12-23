@@ -63,6 +63,7 @@ public sealed partial class Normalizer(ProgramAnalysis program)
         RememberReferenceReinterpretations();
         RememberInterfaceDispatchTypes();
         if (ExpandLookupTables()) ApplyReplacements();
+        if (SignExtendedShifts()) ApplyReplacements();
         FoldLateMetadataFlags();
         RemoveStackProtectionChecks(escapeExtent);
         _initializationCfg = null;
@@ -1397,12 +1398,14 @@ public sealed partial class Normalizer(ProgramAnalysis program)
                 Node? iface = alreadyLookup ? call.In[1] : IntArg(call, 1);
                 Node? slot = alreadyLookup ? call.In[2] : IntArg(call, 2);
                 Node? result = alreadyLookup ? call : ResultOf(call);
-                if (obj == null || iface == null || slot == null || !slot.IsConst || result == null) continue;
+                if (obj == null || iface == null || slot == null || !KnownInterfaceSlot(slot, out int slotNumber) || result == null) continue;
 
                 Node idiom = call;
                 if (!alreadyLookup)
                 {
-                    idiom = _fn.NewNode(Op.Idiom, VT.I64, null, Resolve(obj), Resolve(iface), slot);
+                    Node slotConst = slot.IsConst ? slot : _fn.NewNode(Op.Const, VT.I64, null);
+                    if (!slot.IsConst) slotConst.Imm = slotNumber;
+                    idiom = _fn.NewNode(Op.Idiom, VT.I64, null, Resolve(obj), Resolve(iface), slotConst);
                     idiom.Imm = (long)IdiomKind.InterfaceEntry;
                     idiom.Aux = DispatchInterface(call, iface);
                     idiom.Addr = call.Addr;

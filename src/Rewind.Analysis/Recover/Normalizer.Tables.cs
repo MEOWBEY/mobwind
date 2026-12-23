@@ -92,6 +92,61 @@ public sealed partial class Normalizer
         return changed;
     }
 
+    private static readonly bool NoSignExtendedShifts = Environment.GetEnvironmentVariable("REWIND_NO_SIGN_EXTENDED_SHIFTS") != null;
+
+    /// <summary>
+    /// "(a &lt;&lt; 32) &gt;&gt; (32 - k)" (arithmetic) is the low half of a sign-extended and scaled: "(long)(int)a &lt;&lt; k", the
+    /// way clang widens and scales a 32-bit index in one go; with "c &lt;&lt; 32" added before the shift, "(long)(int)(a +
+    /// c) &lt;&lt; k" ("array[array.Length - 1]"). Written so, the index and its scale are what the address shows.
+    /// </summary>
+    private bool SignExtendedShifts()
+    {
+        if (NoSignExtendedShifts) return false;
+        bool changed = false;
+        foreach (Block b in _fn.Blocks)
+            for (int i = 0; i < b.Nodes.Count; i++)
+            {
+                Node n = b.Nodes[i];
+                if (n.Dead || n.Op != Op.ShrS || n.Type != VT.I64 || !n.In[1].IsConst || n.In[1].UImm is < 1 or > 32) continue;
+                Node x = n.In[0];
+                Node? low = null;
+                long added = 0;
+                if (x.Op == Op.Shl && x.Type == VT.I64 && x.In[1].IsConstValue(32)) low = x.In[0];
+                else if (x.Op == Op.Add && x.Type == VT.I64)
+                {
+                    foreach (var (shifted, constant) in new[] { (x.In[0], x.In[1]), (x.In[1], x.In[0]) })
+                        if (shifted.Op == Op.Shl && shifted.In[1].IsConstValue(32) && constant.IsConst && (constant.UImm & 0xFFFFFFFFUL) == 0)
+                        {
+                            low = shifted.In[0];
+                            added = (long)constant.UImm >> 32;
+                            break;
+                        }
+                }
+                if (low == null) continue;
+                int at = i;
+                Node half = NewNodeAt(b, at++, Op.Trunc, VT.I32, n.Addr, low);
+                if (added != 0)
+                {
+                    Node k = _fn.NewNode(Op.Const, VT.I32, null);
+                    k.Imm = (long)((ulong)added & 0xFFFFFFFFUL);
+                    half = NewNodeAt(b, at++, Op.Add, VT.I32, n.Addr, half, k);
+                }
+                Node wide = NewNodeAt(b, at++, Op.SExt, VT.I64, n.Addr, half);
+                int scale = 32 - (int)n.In[1].UImm;
+                if (scale != 0)
+                {
+                    Node by = _fn.NewNode(Op.Const, VT.I64, null);
+                    by.Imm = scale;
+                    wide = NewNodeAt(b, at++, Op.Shl, VT.I64, n.Addr, wide, by);
+                }
+                _replace[n] = wide;
+                n.Dead = true;
+                i = at;
+                changed = true;
+            }
+        return changed;
+    }
+
     /// <summary>An address that is a constant plus an index scaled by the element size.</summary>
     private static bool TableRead(Node address, int size, out ulong table, out Node index)
     {

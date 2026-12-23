@@ -18,7 +18,7 @@ public sealed partial class HirBuilder
             _m.Version < Rewind.Metadata.MetaVersion.V29_0 ||
             IntAt(call, 0) is not { Op: Op.Load } slot || !OrdinaryMetadataPointerLoad(slot) ||
             IntAt(call, 1) is not { } prototype ||
-            MergedMetadata(prototype) is not SMethod named ||
+            (prototype.Op == Op.Phi ? MergedMetadata(prototype) : MetadataProjection(prototype, _ => null)) is not SMethod named ||
             Eval(slot) is not SVTable { MethodInfo: true } entry ||
             !GenericVirtualContract(entry, named, call)) return false;
         var projections = Projections(call);

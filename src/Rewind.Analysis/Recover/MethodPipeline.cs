@@ -457,6 +457,11 @@ public sealed partial class MethodPipeline
         }
         CheckShape(fn, "stack promotion");
         if (LoopValues.Run(fn, ArgumentBits)) _normalizer.Cleanup(fn);
+        if (PointerInductions.Run(fn))
+        {
+            _normalizer.Cleanup(fn);
+            if (LoopValues.Run(fn, ArgumentBits)) _normalizer.Cleanup(fn);
+        }
         CheckShape(fn, "loop values");
         if (Environment.GetEnvironmentVariable("REWIND_NO_CLASS_SPLIT") == null && ClassMerges.Run(fn, IsClassOrMethodSlot,
                 fn.Regs.SharedPositions ? null : slot => _program.Model.ResolveUsageSlot(slot) != null, IsClosedValueClassSlot))
