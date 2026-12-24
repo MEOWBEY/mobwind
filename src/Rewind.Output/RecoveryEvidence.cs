@@ -39,6 +39,24 @@ internal sealed class RecoveryEvidence(Il2CppModel model, ProgramAnalysis? progr
 
     private static string Hex(ulong v) => $"0x{v:X}";
 
+    internal static string? ComputeRangeSha256(Il2CppModel model, ProgramAnalysis? program, ulong bodyAddress)
+    {
+        if (bodyAddress == 0 || program == null) return null;
+        var range = program.RangeOf(bodyAddress);
+        if (range is not { } r || r.End <= r.Start || r.End - r.Start > int.MaxValue) return null;
+        return model.Image.TrySpan(r.Start, (int)(r.End - r.Start), out var bytes)
+            ? Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant()
+            : null;
+    }
+
+    public void RecordSkippedClean(MethodDef method, ulong bodyAddress)
+    {
+        var row = new Outcome("skipped_cached_clean", bodyAddress, null, [],
+            ["skipped by --retry-incomplete: previous status was clean with matching native_range.mapped_bytes_sha256"], []);
+        if (!_outcomes.TryAdd(method.Index, row))
+            throw new InvalidOperationException($"Duplicate recovery evidence for method definition {method.Index}");
+    }
+
     public void Write(string directory)
     {
         using var writer = new StreamWriter(Path.Combine(directory, "recovery-evidence.jsonl"), false, new UTF8Encoding(false));
@@ -55,10 +73,7 @@ internal sealed class RecoveryEvidence(Il2CppModel model, ProgramAnalysis? progr
                 o = new Outcome(status, 0, null, [], [], []);
             }
             var range = o.BodyAddress != 0 ? program?.RangeOf(o.BodyAddress) : null;
-            string? rangeHash = null;
-            if (range is { } r && r.End > r.Start && r.End - r.Start <= int.MaxValue &&
-                model.Image.TrySpan(r.Start, (int)(r.End - r.Start), out var bytes))
-                rangeHash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+            string? rangeHash = ComputeRangeSha256(model, program, o.BodyAddress);
             var row = new
             {
                 schema_version = 1,

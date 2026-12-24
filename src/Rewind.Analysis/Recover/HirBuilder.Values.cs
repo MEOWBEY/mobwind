@@ -817,6 +817,14 @@ public sealed partial class HirBuilder
             signType.Definition is { IsValueType: true, IsEnum: false } &&
             ScalarSignView.Compare(n.Op, n.In[0].Type, n.In[1], signValue, _p.Layouts.Of(signType), _m.Sigs) is { } signTest)
             return new SVal(signTest);
+        if (_m.Image.Arch is Rewind.Binary.CpuArch.Arm64 or Rewind.Binary.CpuArch.X64 &&
+            n.Op is Op.CmpLtU or Op.CmpLeU && n.In.Length == 2 &&
+            ScalarSignView.CompareHighFieldThreshold(
+                n.Op, n.In[0], n.In[1],
+                n.In[0].Op == Op.Const ? null : Value(n.In[0]),
+                n.In[1].Op == Op.Const ? null : Value(n.In[1]),
+                _p.Layouts.Of, _m.Sigs, _p.Accessors.GetterOf) is { } highFieldTest)
+            return new SVal(highFieldTest);
         // Native OR followed by an exact zero test is a joint reference-null test.
         // Keep bitwise eager evaluation, and do not translate the OR itself as numeric
         // reference arithmetic. Pointer, truncated, masked and nonzero tests are excluded.

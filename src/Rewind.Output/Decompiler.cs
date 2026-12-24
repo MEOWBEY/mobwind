@@ -42,6 +42,17 @@ public sealed class DecompileOptions
     /// <summary>Optional exact top-level type filter for source-only export.</summary>
     public HashSet<string>? SourceTypes;
     /// <summary>
+    /// Optional path to a previous recovery-evidence.jsonl (or output folder containing it).
+    /// Skips methods previously marked "clean" whose native function bytes match by SHA-256.
+    /// Intended for fast development iteration; omit for a complete release export.
+    /// </summary>
+    public string? RetryIncomplete;
+    /// <summary>
+    /// Optional case-insensitive substring filter applied to method full names during recovery.
+    /// When set and SourceTypes is null, C# source export also narrows to the matched top-level types.
+    /// </summary>
+    public string? MethodFilter;
+    /// <summary>
     /// Write every name that is no C# identifier (what the compiler makes up for generated members, what a
     /// renaming tool left) as a legal one in the source, and list them in name-map.tsv (see NameSanitizer). The
     /// rebuilt assemblies keep the metadata's names.
@@ -102,16 +113,56 @@ public static partial class Decompiler
             // Where parts of it are left open they are marked as in any other method (the placeholder said
             // nothing of what the method does; what was recovered around a gap does).
             var work = new List<(MethodDef Method, MethodInst? Shared)>();
+            var originalWork = new HashSet<MethodDef>();
             var sharedGaps = new HashSet<MethodDef>();
+            Dictionary<IncrementalRecovery.MethodKey, IncrementalRecovery.PriorEntry>? priorEvidence =
+                options.RetryIncomplete != null ? IncrementalRecovery.Load(options.RetryIncomplete) : null;
+            int skippedClean = 0;
+            HashSet<string>? filteredTopLevelTypes = options.MethodFilter != null && options.SourceTypes == null
+                ? new HashSet<string>(StringComparer.Ordinal) : null;
             foreach (MethodDef method in model.Methods)
             {
                 if (!selected.Contains(method.DeclaringType.Assembly)) continue;
                 if (!AssemblyEmitter.HasIlBody(method)) continue;
-                if (method.DeclaringType.GenericParameters.Length != 0 || method.GenericParameters.Length != 0)
+                bool isGeneric = method.DeclaringType.GenericParameters.Length != 0 || method.GenericParameters.Length != 0;
+                MethodInst? open = null;
+                if (isGeneric)
                 {
-                    if (genericBodies && SharedBody(model, program, method) is { } open) work.Add((method, open));
+                    if (!genericBodies || SharedBody(model, program, method) is not { } found) continue;
+                    open = found;
                 }
-                else if (method.Address != 0) work.Add((method, null));
+                else
+                {
+                    if (method.Address == 0) continue;
+                    originalWork.Add(method);
+                }
+
+                if (options.MethodFilter != null &&
+                    !method.FullName.Contains(options.MethodFilter, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                ulong bodyAddress = open?.Address ?? method.Address;
+                if (priorEvidence != null && IncrementalRecovery.CanSkipClean(priorEvidence, model, program, method, bodyAddress))
+                {
+                    evidence.RecordSkippedClean(method, bodyAddress);
+                    skippedClean++;
+                    continue;
+                }
+
+                work.Add((method, open));
+                if (filteredTopLevelTypes != null)
+                {
+                    TypeDef top = method.DeclaringType;
+                    while (top.DeclaringType != null) top = top.DeclaringType;
+                    filteredTopLevelTypes.Add(top.Namespace.Length == 0 ? top.Name : top.Namespace + "." + top.Name);
+                }
+            }
+            if (priorEvidence != null)
+                options.Log($"incremental: skipped {skippedClean} previously clean method(s) (SHA-256 verified), queued {work.Count} method(s) (re-run without --retry-incomplete for a full export)");
+            if (options.MethodFilter != null)
+            {
+                options.Log($"method filter: matched {work.Count} method(s) for '{options.MethodFilter}'");
+                if (filteredTopLevelTypes != null) options.SourceTypes = filteredTopLevelTypes;
             }
             Directory.CreateDirectory(options.OutputDirectory);
             string workPlanPath = Path.Combine(options.OutputDirectory, "recovery-work-plan.jsonl");
@@ -134,7 +185,6 @@ public static partial class Decompiler
             }
             options.Log($"work plan: {work.Count} method bodies recorded in {workPlanPath}");
             bodies.RegisterOriginalArgumentAnalysis(program);
-            var originalWork = work.Where(item => item.Shared == null).Select(item => item.Method).ToHashSet();
             var companionPipeline = new Lazy<MethodPipeline>(() => new MethodPipeline(program.Fork()));
             bodies.RegisterRecoveredBodyProvider(method =>
             {
@@ -568,7 +618,7 @@ public static partial class Decompiler
             return;
         }
 
-        if (options.SourceTypes != null && requestedTypesFound != options.SourceTypes.Count)
+        if (options.SourceTypes != null && requestedTypesFound != options.SourceTypes.Count && options.MethodFilter == null)
             throw new InvalidDataException("one or more requested top-level source types were not found");
         Directory.CreateDirectory(targetDirectory);
         int errors = 0, iteratorsKept = 0, iteratorMethodsKept = 0, lambdaIteratorsKept = 0, closuresKept = 0, storageNamed = 0, hiddenDeclared = 0, hiddenNamed = 0,

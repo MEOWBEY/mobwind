@@ -216,6 +216,17 @@ public sealed partial class HirBuilder
     /// <summary>The value a field of the given type has when its bytes are <paramref name="bits"/> (an integer of the field's width).</summary>
     private HExpr ValueFromBits(HExpr bits, TypeSig type, int size)
     {
+        // A one-field float/double struct whose entire layout matches the target scalar holds those
+        // exact IEEE bits directly (e.g., compiler-generated closure structs capturing a single float).
+        if ((ReferenceEquals(type, _float) && size == 4 || ReferenceEquals(type, _double) && size == 8) &&
+            IsStructType(bits.Type) && !bits.Type!.ContainsGenericParameter &&
+            _p.Layouts.Of(bits.Type) is { Known: true, Fields: [{ Offset: 0 } only] } singleLayout &&
+            singleLayout.Size == size && only.Size == size &&
+            !only.Field.IsStatic && ReferenceEquals(only.Type, type) &&
+            ((only.Field.Attrs & FieldDef.AccessMask) == 6 || ReferenceEquals(only.Field.DeclaringType, _method.DeclaringType)))
+        {
+            return new HField { Object = bits, Field = only.Field, DeclaringType = bits.Type, Type = type };
+        }
         if (ReferenceEquals(type, _float))
         {
             if (bits is HConst { Value: int or long } c) return new HConst(BitConverter.Int32BitsToSingle((int)Convert.ToInt64(c.Value)), _float);

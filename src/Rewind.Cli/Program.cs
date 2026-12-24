@@ -29,6 +29,9 @@ internal static class Program
           --abi <name>           preferred Android ABI inside a package (arm64-v8a, armeabi-v7a, x86_64, x86)
           --unity <version>      Unity version, when it cannot be detected (e.g. 2022.3.33f1)
           --assembly <name>      decompile: only this assembly (repeatable; default: all)
+          --method-filter <text> decompile: only recover methods whose full name contains <text> (case-insensitive)
+          --retry-incomplete <p> decompile: skip methods marked clean with matching native SHA-256 in <p>
+                                 (recovery-evidence.jsonl or output folder; dev triage mode)
           --no-source            decompile: write the assemblies only, skip C# source
           --csharp <version>     decompile: write source for this C# version (default: the latest). Unity's own
                                  compiler is C# 9: use 9 for source that is to go back into a Unity project
@@ -56,7 +59,7 @@ internal static class Program
     private sealed class Options
     {
         public string Command = "";
-        public string? Input, OutDir, Metadata, Binary, Abi, Unity, Signatures, CSharp, BurstImage, BurstSha256, UnityImage, UnitySha256, BurstPackage, BurstPackageSha256;
+        public string? Input, OutDir, Metadata, Binary, Abi, Unity, Signatures, CSharp, BurstImage, BurstSha256, UnityImage, UnitySha256, BurstPackage, BurstPackageSha256, RetryIncomplete, MethodFilter;
         public bool StateMachines, SanitizeNames, RawClosures, NoSourceFp32;
         public List<string> SourceTypes = [];
         public int Threads;
@@ -185,6 +188,22 @@ internal static class Program
                     }
                     break;
                 case "--assembly": if (Next() is { } name) o.Assemblies.Add(name); break;
+                case "--method-filter":
+                    if (Next() is not { } filter || string.IsNullOrWhiteSpace(filter))
+                    {
+                        Console.Error.WriteLine("error: --method-filter requires a non-empty substring");
+                        return null;
+                    }
+                    o.MethodFilter = filter;
+                    break;
+                case "--retry-incomplete":
+                    if (Next() is not { } prev || string.IsNullOrWhiteSpace(prev))
+                    {
+                        Console.Error.WriteLine("error: --retry-incomplete requires a recovery-evidence.jsonl path or output folder");
+                        return null;
+                    }
+                    o.RetryIncomplete = prev;
+                    break;
                 case "--no-source": o.NoSource = true; break;
                 case "-v" or "--verbose": o.Verbose = true; break;
                 default:
@@ -205,6 +224,11 @@ internal static class Program
         if (o.SourceTypes.Count != 0 && o.Command != "source")
         {
             Console.Error.WriteLine("error: --source-type is only supported by the source command");
+            return null;
+        }
+        if ((o.RetryIncomplete != null || o.MethodFilter != null) && o.Command != "decompile")
+        {
+            Console.Error.WriteLine("error: --retry-incomplete and --method-filter are only supported by the decompile command");
             return null;
         }
         if (o.Input == null)
@@ -346,6 +370,8 @@ internal static class Program
         options.SanitizeNames = o.SanitizeNames;
         options.RawClosures = o.RawClosures;
         options.PreserveFloatBoundaries = !o.NoSourceFp32;
+        options.RetryIncomplete = o.RetryIncomplete;
+        options.MethodFilter = o.MethodFilter;
         options.Threads = o.Threads;
         if (o.Assemblies.Count != 0)
         {
