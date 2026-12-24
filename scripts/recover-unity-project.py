@@ -339,6 +339,7 @@ def main() -> int:
     ap.add_argument("--assetripper", help="Optional path to external AssetRipper CLI executable")
     ap.add_argument("--assetripper-export", help="Reuse an existing AssetRipper export folder (e.g. .../ExportedProject)")
     ap.add_argument("--emit-asmdef", action="store_true", help="Generate Unity .asmdef files with allowUnsafeCode=true")
+    ap.add_argument("--so", help="Optional path to ARM64 libil2cpp.so for disassembly slices in build-gap-bundle.py")
     ap.add_argument("--skip-decompile", action="store_true", help="Skip rewind decompile and only regenerate reports/guides")
     ap.add_argument("--skip-compile-check", action="store_true", help="Skip offline two-pass Roslyn compile check")
     args = ap.parse_args()
@@ -390,9 +391,28 @@ def main() -> int:
     else:
         print("assets:   AssetRipper not provided/found on PATH; skipping scene/prefab export.")
 
+    # Resolve optional ARM64 libil2cpp.so for disassembly slices in build-gap-bundle.py.
+    so_path: Path | None = None
+    if args.so:
+        cand_so = Path(args.so)
+        if cand_so.is_file():
+            so_path = cand_so
+        else:
+            print(f"note:     --so not found: {cand_so}; continuing without disassembly slices.")
+    elif input_path.is_dir():
+        hits = sorted(input_path.rglob("libil2cpp.so"))
+        arm64_hits = [h for h in hits if "arm64-v8a" in h.parts]
+        if arm64_hits:
+            so_path = arm64_hits[0]
+        elif hits:
+            so_path = hits[0]
+
     # Offline diagnostic pipeline.
     if (out_dir / "recovery-evidence.jsonl").is_file():
-        run_step("build-gap-bundle.py", [py, str(scripts_dir / "build-gap-bundle.py"), str(out_dir)], env=env)
+        gb_cmd = [py, str(scripts_dir / "build-gap-bundle.py"), str(out_dir)]
+        if so_path:
+            gb_cmd.extend(["--so", str(so_path)])
+        run_step("build-gap-bundle.py", gb_cmd, env=env)
         run_step("build-recovery-map.py", [py, str(scripts_dir / "build-recovery-map.py"), str(out_dir)], env=env)
 
     if primary and not args.skip_compile_check:

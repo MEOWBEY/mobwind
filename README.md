@@ -66,6 +66,8 @@ Measured across **eight production Unity IL2CPP Android ARM64 builds** (metadata
   - `export-p0-briefs.py` — compact per-P0-method context packs enriched with `MonoBehaviour`/`ScriptableObject` tags and same-file Roslyn errors.
   - `build-compile-check.py` — two-pass Roslyn (`csc`) compile-readiness checker with stripped BCL attribute shims isolated under `compile-check/`.
   - `build-unity-guide.py` — generates `UNITY-IMPORT-GUIDE.md`, `script-map.json`/`.tsv`, and (with AssetRipper) `scene-script-audit.json` supporting both `.cs.meta` and deterministic MD4 `.dll.meta` script bindings.
+  - `export-assetripper.ps1` — headless AssetRipper 2.0 helper posting explicit `POST /Settings/Update` settings (`Decompiled`, `PreferWav`, `CSharp9_0`, `PublicizeAssemblies=False`).
+  - `remap-package-guids.py` — remaps AssetRipper package script GUIDs (`Decompiled` `Library/PackageCache/` matches and optional Hybrid/DLL synthetic uGUI GUIDs) inside `.unity`/`.prefab`/`.asset` YAML.
 
 ---
 

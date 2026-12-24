@@ -42,6 +42,8 @@ Incomplete methods are ranked `P0–P3` using universal signals (stub status, ca
 3. **Restore `not_emitted` stubs** using `p0-briefs.md` (`python scripts/export-p0-briefs.py <out-dir>`). Each brief packages metadata, disassembly slices, fix hints, and caller context.
 4. **Address localized `P1` gaps** only where compile checks or runtime testing show an issue.
 5. **Pair `script-map.tsv` with Unity assets** — use `UNITY-IMPORT-GUIDE.md` to separate game-owned assemblies (compile from `src/`) from third-party/UPM packages and Unity/BCL assemblies (always supplied by real Unity).
+   - For headless AssetRipper 2.0 exports, use `scripts/export-assetripper.ps1` so explicit `POST /Settings/Update` values (`ScriptExportMode=Decompiled`, `AudioExportFormat=PreferWav`, `ScriptLanguageVersion=CSharp9_0`, `PublicizeAssemblies=False`) apply before loading.
+   - Before replacing decompiled Unity/UPM script folders with real packages, run `scripts/remap-package-guids.py --assets <project/Assets> --package-cache <project/Library/PackageCache>` (pass `--ugui-synth` for Hybrid/DLL exports) so scene/prefab `m_Script` GUIDs stay linked.
 
 ## 4. Handling `__Rewind.*` Markers
 
