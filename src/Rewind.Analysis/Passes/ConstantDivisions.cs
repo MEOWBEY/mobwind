@@ -21,22 +21,37 @@ public static class ConstantDivisions
             foreach (Node n in b.Nodes.ToList())
             {
                 if (!NoNarrowedCorrections && !n.Dead && n.Type is VT.I32 or VT.I16 or VT.I8 && n.Op is Op.Add or Op.Sub && n.In.Length == 2 &&
-                    n.In[0] is { Op: Op.Trunc } left && n.In[1] is { Op: Op.Trunc } right && left.In[0].Type == VT.I64 && right.In[0].Type == VT.I64)
+                    n.In[0] is { Op: Op.Trunc } left && n.In[1] is { Op: Op.Trunc } right)
                 {
-                    // The correction made after the quotient was narrowed ("(int)(x / d)"): (int)q + (int)(q >>> 63)
-                    // is (int)(q + (q >>> 63)), the narrow bits wrapping alike.
-                    Node wide = fn.NewNode(n.Op, VT.I64, null, left.In[0], right.In[0]);
-                    if (Signed(wide) is var (nx, nd))
+                    // Narrowed correction: either (narrow)q + (narrow)(q >>> 63) where both sources are I64,
+                    // or a sub-word (I8/I16) correction where ShrU/ShrS(Trunc(mulhi, I32), s) has bits <= 32.
+                    Node? UnwrapNarrowShift(Node t)
                     {
-                        Node by = fn.NewNode(Op.Const, VT.I64, null);
-                        by.Imm = nd;
-                        Node quotient = fn.NewNode(Op.DivS, VT.I64, b, nx, by);
-                        quotient.Addr = n.Addr;
-                        b.Nodes.Insert(b.Nodes.IndexOf(n), quotient);
-                        n.Op = Op.Trunc;
-                        n.In = [quotient];
-                        changed = true;
-                        continue;
+                        if (t.In[0].Type == VT.I64) return t.In[0];
+                        if (t.In[0] is { Op: Op.ShrU or Op.ShrS, Type: VT.I32, In.Length: 2 } sh &&
+                            sh.In[0] is { Op: Op.Trunc, In: [{ Type: VT.I64 } src] } &&
+                            sh.In[1].IsConst && sh.In[1].Imm is > 0 and < 32 &&
+                            n.Type.Bits() + sh.In[1].Imm <= 32)
+                            return fn.NewNode(Op.ShrS, VT.I64, null, src, sh.In[1]);
+                        return null;
+                    }
+                    if (UnwrapNarrowShift(left) is { } lw && UnwrapNarrowShift(right) is { } rw)
+                    {
+                        // The correction made after the quotient was narrowed ("(int)(x / d)"): (int)q + (int)(q >>> 63)
+                        // is (int)(q + (q >>> 63)), the narrow bits wrapping alike.
+                        Node wide = fn.NewNode(n.Op, VT.I64, null, lw, rw);
+                        if (Signed(wide) is var (nx, nd))
+                        {
+                            Node by = fn.NewNode(Op.Const, VT.I64, null);
+                            by.Imm = nd;
+                            Node quotient = fn.NewNode(Op.DivS, VT.I64, b, nx, by);
+                            quotient.Addr = n.Addr;
+                            b.Nodes.Insert(b.Nodes.IndexOf(n), quotient);
+                            n.Op = Op.Trunc;
+                            n.In = [quotient];
+                            changed = true;
+                            continue;
+                        }
                     }
                 }
                 if (n.Dead || n.Type != VT.I64 || n.In.Length != 2) continue;
@@ -167,6 +182,26 @@ public static class ConstantDivisions
             shift += 1;
         }
         else if (shift == 0) return null; // (a bare high half is no division)
+
+        // Pre-shifted unsigned division by even d = dOdd << pre: floor(floor(x / 2^pre) / dOdd) == floor(x / d).
+        // Exact for all 0 <= y <= 2^(64-pre)-1 when 0 <= M*dOdd - 2^(64+post) and (M*dOdd - 2^(64+post)) * yMax < 2^(64+post).
+        if (!add && x is { Op: Op.ShrU, Type: VT.I64, In.Length: 2 } preShift &&
+            preShift.In[1].IsConst && preShift.In[1].Imm is > 0 and < 63 && magic != 0)
+        {
+            int pre = (int)preShift.In[1].Imm;
+            UInt128 pPost = UInt128.One << (64 + shift);
+            UInt128 dOdd = (pPost + magic - 1) / magic;
+            if (dOdd >= 2 && dOdd <= ulong.MaxValue && ((ulong)dOdd & 1) == 1 &&
+                magic == (ulong)((pPost + dOdd - 1) / dOdd))
+            {
+                UInt128 prod = (UInt128)magic * dOdd;
+                UInt128 err = prod - pPost;
+                UInt128 yMax = ulong.MaxValue >> pre;
+                UInt128 full = dOdd << pre;
+                if (full >= 2 && full <= ulong.MaxValue && err * yMax < pPost)
+                    return (preShift.In[0], (ulong)full);
+            }
+        }
 
         UInt128 power = UInt128.One << (64 + shift);
         UInt128 multiplier = add ? ((UInt128)1 << 64) + magic : magic;

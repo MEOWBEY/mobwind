@@ -35,7 +35,7 @@ public enum VecKind : byte
     FCvtN,
     FCmEqZero, FCmGtZero, FCmGeZero, FCmLeZero, FACmGe, FACmGt,
     FCvtL, OrNot, LoadStructure, StoreStructure,
-    Mla, Mls, Sshl, Cnt, FRintM, UshrAcc, SshrAcc, Shrn, FCvtzsFixed, FCvtzuFixed, UAddLongV, SAddLongV,
+    Mla, Mls, Sshl, Cnt, FRintM, UshrAcc, SshrAcc, Shrn, FCvtzsFixed, FCvtzuFixed, UAddLongV, SAddLongV, Rev32,
 }
 
 public static partial class A64Decoder
@@ -124,6 +124,7 @@ public static partial class A64Decoder
             switch (opcode)
             {
                 case 0b00000 when !u && !scalar && size < 3: kind = VecKind.Rev64; break;
+                case 0b00000 when u && !a && !scalar && size < 2: kind = VecKind.Rev32; break;
                 case 0b01110 when !u && a: kind = VecKind.FCmLtZero; i.ElemSize = (byte)(sz ? 8 : 4); break;
                 case 0b01101 when a: kind = u ? VecKind.FCmLeZero : VecKind.FCmEqZero; i.ElemSize = (byte)(sz ? 8 : 4); break;
                 case 0b01100 when a: kind = u ? VecKind.FCmGeZero : VecKind.FCmGtZero; i.ElemSize = (byte)(sz ? 8 : 4); break;

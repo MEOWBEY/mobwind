@@ -368,16 +368,17 @@ public sealed partial class A64Lifter
             }
 
             // ---- rearranging
-            case VecKind.Rev64:
+            case VecKind.Rev64 or VecKind.Rev32:
             {
-                if (scalar || bytes is not (1 or 2 or 4))
+                int blockBytes = kind == VecKind.Rev64 ? 8 : 4;
+                if (scalar || (kind == VecKind.Rev64 ? bytes is not (1 or 2 or 4) : bytes is not (1 or 2)))
                 {
-                    Unknown(i, "REV64 arrangement");
+                    Unknown(i, kind == VecKind.Rev64 ? "REV64 arrangement" : "REV32 arrangement");
                     return;
                 }
-                // The low log2(8/bytes) index bits select an element within a 64-bit block.
+                // The low log2(blockBytes/bytes) index bits select an element within each block.
                 // Read every input before SetElems writes Rd, including when Rd aliases Rn.
-                int reverseMask = 8 / bytes - 1;
+                int reverseMask = blockBytes / bytes - 1;
                 for (int k = 0; k < count; k++) result[k] = A(k ^ reverseMask);
                 break;
             }
