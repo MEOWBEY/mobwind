@@ -208,7 +208,7 @@ public sealed partial class HirBuilder
 
     private void PlanRuntimeStackGuards()
     {
-        if (!_abi.UsesFullySharedRuntime || _fn.TryRegions.Count != 0) return;
+        if (_fn.TryRegions.Count != 0) return;
         foreach (Block block in _cfg.ReversePostOrder)
         {
             if (block.Terminator is not { Op: Op.Branch } branch || block.Succs.Count != 2 ||

@@ -3561,8 +3561,9 @@ public sealed partial class HirBuilder
             {
                 if (a0 == null || a1 == null || a2 == null || EvalKlass(a1) is not { } targetType) break;
                 if (helper.Kind == HelperKind.UnboxNullable &&
-                    targetType.Definition?.FullName != "System.Nullable`1")
+                    targetType.Definition?.ReflectionName != "System.Nullable`1")
                 {
+                    if (!targetType.IsValueType && targetType is not GenericParamSig) break;
                     if (_m.FindType("System.Nullable`1") is not { } nullableDef) break;
                     targetType = _m.Sigs.GenericInst(nullableDef, [targetType]);
                 }
