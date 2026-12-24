@@ -3125,22 +3125,26 @@ public sealed partial class HirBuilder
     {
         MethodAbi abi = _p.Abi.For(invoke, classArgs, []);
         ChosenCalls[call] = (invoke, abi, 0);
-        // Unity 6 IL2CPP can invoke a generic Action<...> delegate through its shared-generic
-        // invoke_impl(method_code, &arg0, &arg1, ..., &argN-1, method) stub: value-type arguments
-        // arrive by stack address in x1..xN (not in float/value registers) and Delegate.method is
-        // passed in x(N+1). Detect this exact calling convention and read/type each argument slot.
+        // Unity 6 IL2CPP can invoke a generic Action<...>/Func<...> delegate through its shared-generic
+        // invoke_impl(method_code, &arg0, ..., &argN-1, [&ret,] method) stub: value-type arguments
+        // (and value-type return for Func) arrive by stack address in x1..x(N+1) and Delegate.method
+        // follows last. Detect this exact calling convention and read/type each argument/return slot.
         int paramCount = invoke.Parameters.Length;
+        bool isVoidShared = abi.Return == ReturnKind.Void;
+        bool isFuncShared = !isVoidShared && abi.ReturnType is { IsValueType: true } && !Open(abi.ReturnType) &&
+            Nameable(abi.ReturnType) && _p.Layouts.SizeOf(abi.ReturnType) is { Known: true, Size: > 0 };
+        int methodArgPos = isVoidShared ? 1 + paramCount : 2 + paramCount;
         if (_m.Image.Arch == Rewind.Binary.CpuArch.Arm64 && _ptr == 8 &&
-            abi.Return == ReturnKind.Void && invoke.DeclaringType.GenericParameters.Length > 0 &&
+            (isVoidShared || isFuncShared) && invoke.DeclaringType.GenericParameters.Length > 0 &&
             classArgs.Length == invoke.DeclaringType.GenericParameters.Length &&
-            paramCount is >= 1 and <= 6 &&
+            paramCount is >= 1 and <= 5 &&
             IsDelegateFieldRead(IntAt(call, 0), del, "method_code") &&
-            IsDelegateFieldRead(IntAt(call, 1 + paramCount), del, "method"))
+            IsDelegateFieldRead(IntAt(call, methodArgPos), del, "method"))
         {
             TypeSig[] methodArgs = [];
             TypeSig[] paramTypes = invoke.Parameters
                 .Select(p => _m.Sigs.Substitute(p.Type, classArgs, methodArgs)).ToArray();
-            bool hasValueParam = false;
+            bool hasValueParam = isFuncShared;
             bool sharedOk = true;
             var paramSizes = new int[paramCount];
             for (int i = 0; i < paramCount; i++)
@@ -3158,13 +3162,22 @@ public sealed partial class HirBuilder
                 }
                 else paramSizes[i] = _ptr;
             }
+            Node? retBufNode = isFuncShared ? IntAt(call, 1 + paramCount) : null;
+            int retBufSize = 0;
+            if (isFuncShared)
+            {
+                if (retBufNode == null || !IsFrameAddress(retBufNode, out _) ||
+                    _p.Layouts.SizeOf(abi.ReturnType!) is not { Known: true, Size: > 0 } rbLay)
+                    sharedOk = false;
+                else retBufSize = rbLay.Size;
+            }
             if (sharedOk && hasValueParam)
             {
                 var sharedAbi = new MethodAbi
                 {
                     Known = true,
                     UsesFullySharedRuntime = true,
-                    Return = ReturnKind.Void,
+                    Return = isVoidShared ? ReturnKind.Void : ReturnKind.Buffer,
                     ReturnType = abi.ReturnType,
                 };
                 sharedAbi.Params.Add(new AbiParam(ParamRole.This, -1, del.Type, PassKind.Integer, 0, false, 8));
@@ -3190,7 +3203,22 @@ public sealed partial class HirBuilder
                     }
                     else sharedArgs[i] = ValueFor(argNode, pt);
                 }
-                sharedAbi.Params.Add(new AbiParam(ParamRole.MethodInfo, -1, null, PassKind.Integer, 1 + paramCount, false, 8));
+                HExpr? sharedRetLoc = null;
+                if (isFuncShared)
+                {
+                    TypeSig rt = abi.ReturnType!;
+                    sharedAbi.Params.Add(new AbiParam(ParamRole.ReturnBuffer, -1, rt, PassKind.Indirect, 1 + paramCount, false, retBufSize));
+                    if (IsFrameAddress(retBufNode!, out int retOff) &&
+                        !_frameTypes.ContainsKey(retOff) && !FrameConflicts.Contains(retOff) &&
+                        !_frameTypes.Any(p => p.Key < (long)retOff + retBufSize && retOff < (long)p.Key + Math.Max(1, _p.Layouts.SizeOf(p.Value).Size)) &&
+                        !RefinedFrameTypes.Any(p => p.Key != retOff && p.Key < (long)retOff + retBufSize && retOff < (long)p.Key + Math.Max(1, _p.Layouts.SizeOf(p.Value).Size)))
+                    {
+                        RefinedFrameTypes[retOff] = rt;
+                        FrameTypesRefined = true;
+                    }
+                    sharedRetLoc = LocationOf(retBufNode!, rt);
+                }
+                sharedAbi.Params.Add(new AbiParam(ParamRole.MethodInfo, -1, null, PassKind.Integer, methodArgPos, false, 8));
                 ChosenCalls[call] = (invoke, sharedAbi, 0);
                 var sharedCall = new HCall
                 {
@@ -3201,6 +3229,13 @@ public sealed partial class HirBuilder
                     Virtual = true,
                     Type = abi.ReturnType,
                 };
+                if (isFuncShared)
+                {
+                    if (sharedRetLoc != null) Emit(new HAssign(sharedRetLoc, sharedCall), call.Addr);
+                    else Emit(new HEval(sharedCall), call.Addr);
+                    if (tail) Emit(new HReturn(_returnBuffer != null ? new HLocal(_returnBuffer) { Type = _returnBuffer.Type } : sharedRetLoc), call.Addr);
+                    return;
+                }
                 FinishCall(call, sharedCall, abi.Return, abi.ReturnType, tail);
                 return;
             }

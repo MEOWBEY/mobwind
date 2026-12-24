@@ -55,7 +55,9 @@ public sealed partial class HirBuilder
             _capturedReferences.Add(node);
             return true;
         }
-        if (location is not (HField or HElement or HDeref) || (looked && Held(node))) return Reject("unsupported location or unresolved peek");
+        if (location is not (HField or HElement or HDeref) || (looked && _heldProblems.ContainsKey(node)))
+            return Reject("unsupported location or unresolved peek");
+        bool peekOnly = looked && Held(node);
 
         var saved = new Dictionary<HExpr, HExpr?>();
         var visited = new HashSet<Node>();
@@ -110,6 +112,7 @@ public sealed partial class HirBuilder
             };
         }
         if (!Location(location, 0)) return Reject("location ingredients are not frozen");
+        if (peekOnly && !components.Values.All(Plain)) return Reject("peeked reference has non-plain ingredient");
         if (components.Count == 0)
         {
             _capturedReferences.Add(node);
