@@ -944,6 +944,29 @@ public sealed partial class ProgramAnalysis
                 Slots = [new ArgSlot(ArgSlotKind.IntReg, 0)],
             };
         }
+        else if (Arm64InterfaceInvokerAt(address) is { } arm64Invoker)
+        {
+            var slots = new List<ArgSlot>();
+            for (int index = 0; index < arm64Invoker.IntegerArguments + 3; index++)
+                slots.Add(new(ArgSlotKind.IntReg, index));
+            if (arm64Invoker.HasReturnBuffer)
+                slots.Add(new(ArgSlotKind.IntReg, 8));
+            for (int index = 0; index < arm64Invoker.SingleArguments; index++)
+                slots.Add(new(ArgSlotKind.FloatReg, index * 4));
+            for (int index = 0; index < arm64Invoker.DoubleArguments; index++)
+            {
+                slots.Add(new(ArgSlotKind.FloatReg, index * 4));
+                slots.Add(new(ArgSlotKind.FloatReg, index * 4 + 1));
+            }
+            shape = new CallShape
+            {
+                Count = arm64Invoker.IntegerArguments + 3,
+                IsFloat = new bool[Math.Max(4, arm64Invoker.IntegerArguments + 3)],
+                IsDouble = new bool[Math.Max(4, arm64Invoker.IntegerArguments + 3)],
+                Returns = CallReturn.Unknown,
+                Slots = slots,
+            };
+        }
         else if (Arm64GenericFieldGetterAt(address) is { } fieldGetter)
         {
             // Keep the call conservative until the caller proves the closed generic MethodInfo and RGCTX field.

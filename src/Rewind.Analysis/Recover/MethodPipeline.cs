@@ -1840,6 +1840,39 @@ public sealed partial class MethodPipeline
                 if (call.Dead || call.Op is not (Op.Call or Op.TailCall) || call.Aux is not CallInfo { Indirect: false, Intrinsic: null } info) continue;
                 if (info.Slots.Count != call.In.Length || call.In.Length == 0) continue;
                 CallTarget target = _program.Resolve(info.Target);
+                if (!target.IsManaged && target.Helper == null && !target.Forwarded &&
+                    !fn.Regs.SharedPositions && _program.Arm64InterfaceInvokerAt(info.Target) is { } invoker)
+                {
+                    var allowed = new HashSet<ArgSlot>();
+                    for (int k = 0; k < invoker.IntegerArguments + 3; k++)
+                        allowed.Add(new(ArgSlotKind.IntReg, k));
+                    if (invoker.HasReturnBuffer) allowed.Add(new(ArgSlotKind.IntReg, 8));
+                    for (int k = 0; k < invoker.SingleArguments; k++)
+                        allowed.Add(new(ArgSlotKind.FloatReg, k * 4));
+                    for (int k = 0; k < invoker.DoubleArguments; k++)
+                    {
+                        allowed.Add(new(ArgSlotKind.FloatReg, k * 4));
+                        allowed.Add(new(ArgSlotKind.FloatReg, k * 4 + 1));
+                    }
+                    var keptIn = new List<Node>(call.In.Length);
+                    var keptSlots = new List<ArgSlot>(call.In.Length);
+                    for (int i = 0; i < call.In.Length; i++)
+                    {
+                        ArgSlot s = info.Slots[i];
+                        if (s.Kind is ArgSlotKind.Target or ArgSlotKind.CheckedReceiver || allowed.Contains(s))
+                        {
+                            keptIn.Add(call.In[i]);
+                            keptSlots.Add(s);
+                        }
+                    }
+                    if (keptIn.Count != call.In.Length)
+                    {
+                        call.In = keptIn.ToArray();
+                        info.Slots = keptSlots;
+                        changed = true;
+                    }
+                    continue;
+                }
                 if (!target.IsManaged || target.Helper != null || target.Forwarded) continue;
                 var integer = new HashSet<int>();
                 var floating = new HashSet<int>();
