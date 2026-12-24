@@ -32,7 +32,7 @@ public sealed partial class A64Lifter
     private readonly Dictionary<Block, int> _gates = [];
     private readonly Dictionary<Block, (int Region, long Selector, List<int> Lost)> _landings = [];
     private readonly Dictionary<Block, Dictionary<int, long>> _landingConstants = [];
-    private ulong _beginCatch, _endCatch, _allocateException;
+    private ulong _beginCatch, _endCatch, _allocateException, _cxaThrow;
     private bool _importsKnown;
 
     private bool Fail(string why)
@@ -52,6 +52,7 @@ public sealed partial class A64Lifter
                 case "__cxa_begin_catch": _beginCatch = stub; break;
                 case "__cxa_end_catch": _endCatch = stub; break;
                 case "__cxa_allocate_exception": _allocateException = stub; break;
+                case "__cxa_throw": _cxaThrow = stub; break;
             }
     }
 
@@ -137,7 +138,9 @@ public sealed partial class A64Lifter
             }
         }
         bool EndsCatch(Block b) => !passing.Contains(b) && rawOf.TryGetValue(b, out A64Block? raw) && raw.Instructions.Count != 0 &&
-                                   raw.Instructions[^1].Op == A64Op.Bl && raw.Instructions[^1].Target == _endCatch;
+                                   raw.Instructions[^1].Op == A64Op.Bl && raw.Instructions[^1].Target == _endCatch && _endCatch != 0;
+        bool ThrowsOut(Block b) => rawOf.TryGetValue(b, out A64Block? raw) && raw.Instructions.Count != 0 &&
+                                   raw.Instructions[^1].Op == A64Op.Bl && raw.Instructions[^1].Target == _cxaThrow && _cxaThrow != 0;
         HashSet<Block> Reach(Block from)
         {
             var seen = new HashSet<Block>();
@@ -146,7 +149,7 @@ public sealed partial class A64Lifter
             while (work.Count > 0)
             {
                 Block b = work.Pop();
-                if (!seen.Add(b) || EndsCatch(b)) continue;
+                if (!seen.Add(b) || EndsCatch(b) || ThrowsOut(b)) continue;
                 foreach (Block s in b.Succs) work.Push(s);
             }
             return seen;
@@ -454,6 +457,7 @@ public sealed partial class A64Lifter
                     continue;
                 }
                 handlerOf[b] = t;
+                if (ThrowsOut(b)) continue;
                 bool ends = EndsCatch(b);
                 foreach (Block s in b.Succs)
                     if (ends)
@@ -637,13 +641,43 @@ public sealed partial class A64Lifter
             Block entry = entry0;
             HashSet<Block> body = body0;
             int outer = entry.Scope;
-            ResolveMultiEntryRegion(t, ref entry, ref body, outer, requiredCalls[t], requiredCalls,
-                callRegions, handlerOf, dropped, found, made);
+            // If an enclosing region already carved itself out with ResolveMultiEntryRegion, this inner
+            // region's untrimmed dominator `entry0` sits outside that enclosing scope while all of its
+            // required calls sit inside it. Narrow `outer` to that single enclosing call scope and drop
+            // the blocks outside it before calling ResolveMultiEntryRegion.
+            if (requiredCalls[t].Count > 0)
+            {
+                int callScope = requiredCalls[t].First().Scope;
+                if (callScope != outer && requiredCalls[t].All(b => b.Scope == callScope) &&
+                    callScope >= 0 && (callScope & 1) == 0 &&
+                    (outer < 0 || IsAncestorRegion(callScope, outer >> 1)))
+                {
+                    var narrowed = new HashSet<Block>(body.Where(b => b.Scope == callScope));
+                    if (requiredCalls[t].IsSubsetOf(narrowed))
+                    {
+                        outer = callScope;
+                        body = narrowed;
+                        entry = narrowed.Contains(entry0) ? entry0 : requiredCalls[t].OrderBy(b => b.Start).First();
+                        // Re-derive entries inside `outer` via ResolveMultiEntryRegion's single/multi-entry path.
+                        if (!ResolveMultiEntryRegion(t, ref entry, ref body, outer, requiredCalls[t], requiredCalls,
+                                callRegions, handlerOf, dropped, found, made, forceTrim: true))
+                        {
+                            entry = entry0;
+                            body = body0;
+                            outer = entry.Scope;
+                        }
+                    }
+                }
+            }
+            if (outer == entry0.Scope)
+                ResolveMultiEntryRegion(t, ref entry, ref body, outer, requiredCalls[t], requiredCalls,
+                    callRegions, handlerOf, dropped, found, made);
             if (body.Any(b => b.Scope != outer)) return Fail("try regions overlap");
             // A handler of a try statement nested in this one runs inside it too: where it continues (the
             // shared code of a finally, say) is no way in from outside. (Funclets elsewhere; here pads are inline.)
             bool NestedHandler(Block p) => !NoNestedHandlerEntries && handlerOf.TryGetValue(p, out int u) && u != t &&
-                                           found.Any(f => f.Region == u && f.Body.IsSubsetOf(body));
+                                           requiredCalls[u].Count > 0 && requiredCalls[u].IsSubsetOf(body) &&
+                                           found.Any(f => f.Region == u && f.Body.IsSubsetOf(body0));
             // A call-free continuation shim reached exclusively from nested handlers (e.g. "mov w8, wzr; b join"
             // after an inner finally's __cxa_end_catch) runs inside this enclosing region, not outside it.
             if (!NoNestedHandlerEntries)

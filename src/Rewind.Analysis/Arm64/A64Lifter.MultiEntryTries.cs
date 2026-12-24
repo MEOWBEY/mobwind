@@ -34,7 +34,8 @@ public sealed partial class A64Lifter
         Dictionary<Block, int> handlerOf,
         HashSet<Block> dropped,
         List<(int Region, Block Entry, HashSet<Block> Body)> found,
-        List<(int Region, Block Entry, HashSet<Block> Body)> made)
+        List<(int Region, Block Entry, HashSet<Block> Body)> made,
+        bool forceTrim = false)
     {
         if (NoMultiEntryTries || ownMust.Count == 0) return false;
 
@@ -51,7 +52,7 @@ public sealed partial class A64Lifter
                 if (ancestor || !contained) forbidden.Add(b);
             }
         }
-        if (forbidden.Count == 0) return false;
+        if (forbidden.Count == 0 && !forceTrim) return false;
 
         // Close backward inside `body` (stopping at `ownMust`) so any branch block that can reach a
         // forbidden outer call (whether inside `body` or directly outside in an enclosing scope) stays
@@ -96,7 +97,8 @@ public sealed partial class A64Lifter
         if (trimmed.Count == 0 || trimmed.Any(b => b.Scope != outer)) return false;
 
         bool IsNestedHandler(Block p) => !NoNestedHandlerEntries && handlerOf.TryGetValue(p, out int u) && u != region &&
-            found.Any(f => f.Region == u && f.Body.IsSubsetOf(trimmed));
+            requiredCalls[u].Count > 0 && requiredCalls[u].IsSubsetOf(trimmed) &&
+            found.Any(f => f.Region == u && f.Body.IsSubsetOf(origBody));
 
         var entries = new List<Block>();
         foreach (Block b in trimmed.OrderBy(b => b.Start))

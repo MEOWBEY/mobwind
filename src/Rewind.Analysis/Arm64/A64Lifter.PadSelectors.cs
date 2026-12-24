@@ -86,7 +86,26 @@ public sealed partial class A64Lifter
             if (selectors[i] <= 0) return;
             selectorAt[pads[i]] = selectors[i];
         }
-        var exceptional = new Dictionary<ulong, (Block Block, long? Selector)>();
+        var exceptional = new Dictionary<ulong, (Block Block, long? Selector, List<A64Instruction>? Header)>();
+        List<A64Instruction>? TraceNonBlockCatchHeader(ulong start, out Block? target)
+        {
+            target = null;
+            var header = new List<A64Instruction>();
+            ulong at = start;
+            for (int step = 0; step < 8; step++)
+            {
+                if (blockAt.TryGetValue(at, out target)) return header;
+                if (!PadInstructionAt(at, out A64Instruction ins) ||
+                    ins.Op is A64Op.Invalid or A64Op.Unknown or A64Op.Svc or A64Op.Sys or A64Op.Msr or
+                        A64Op.Br or A64Op.Blr or A64Op.Ret or A64Op.BCond or A64Op.Cbz or A64Op.Cbnz or
+                        A64Op.Tbz or A64Op.Tbnz || ins.IsCall)
+                    return null;
+                if (ins.Op == A64Op.B) { at = ins.Target; continue; }
+                header.Add(ins);
+                at = ins.NextAddress;
+            }
+            return null;
+        }
         foreach (var (block, raw) in rawOf)
         {
             ulong next = block.Start;
@@ -104,16 +123,30 @@ public sealed partial class A64Lifter
                 if (site.LandingPad == 0) continue;
                 ulong pad = CanonicalPad(site.LandingPad, requireCurrentFunction: true);
                 if (pad == 0) return;
+                List<A64Instruction>? header = null;
+                long? selector;
                 if (!blockAt.TryGetValue(pad, out Block? handler))
                 {
                     // A foreign cleanup is not an absence-of-handler fact. Only exclude its edge
                     // after checking its original normal and exceptional continuations terminate.
-                    if (site.Catches || !SelectorCleanupLeavesFunction(pad, table)) return;
-                    continue;
+                    if (!site.Catches)
+                    {
+                        if (!SelectorCleanupLeavesFunction(pad, table)) return;
+                        continue;
+                    }
+                    // An unwind call's own catch pad (e.g. "mov x19, x0; mov w20, w1" falling into a
+                    // decoded block) is not a CFG root in A64Cfg; trace its straight-line header into
+                    // the first decoded block so selector tracking remains exact and sound.
+                    if (site.Filter <= 0 || (header = TraceNonBlockCatchHeader(pad, out handler)) == null || handler == null)
+                        return;
+                    selector = site.Filter;
                 }
-                long? selector = site.Catches && selectorAt.TryGetValue(pad, out long value) && value == site.Filter
-                    ? value : null;
-                exceptional[instruction.Address] = (handler, selector);
+                else
+                {
+                    selector = site.Catches && selectorAt.TryGetValue(pad, out long value) && value == site.Filter
+                        ? value : null;
+                }
+                exceptional[instruction.Address] = (handler, selector, header);
             }
         }
 
@@ -217,6 +250,9 @@ public sealed partial class A64Lifter
                         var raised = new Dictionary<int, PadSelectorValue>(state);
                         Clobbered(raised);
                         if (landing.Selector is long selector) raised[1] = new((ulong)selector, true);
+                        if (landing.Header != null)
+                            foreach (A64Instruction hIns in landing.Header)
+                                Transfer(hIns, raised);
                         Merge(landing.Block, raised);
                     }
                     Clobbered(state);
