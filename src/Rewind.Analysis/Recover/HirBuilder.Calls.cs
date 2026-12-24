@@ -3557,6 +3557,22 @@ public sealed partial class HirBuilder
                 if (a0 == null || result == null) break;
                 _sem[result] = new SUnboxed(a0);
                 return;
+            case HelperKind.UnboxAny or HelperKind.UnboxNullable:
+            {
+                if (a0 == null || a1 == null || a2 == null || EvalKlass(a1) is not { } targetType) break;
+                if (helper.Kind == HelperKind.UnboxNullable &&
+                    targetType.Definition?.FullName != "System.Nullable`1")
+                {
+                    if (_m.FindType("System.Nullable`1") is not { } nullableDef) break;
+                    targetType = _m.Sigs.GenericInst(nullableDef, [targetType]);
+                }
+                HExpr? destination = LocationOf(a2, targetType);
+                if (destination == null) break;
+                Emit(new HAssign(destination, new HTypeExpr(HTypeOp.UnboxAny, targetType, Value(a0)) { Type = targetType }), call.Addr);
+                if (result != null) _sem[result] = Eval(a2);
+                if (tail) Emit(new HReturn(null), call.Addr);
+                return;
+            }
             case HelperKind.RectangularArrayGetAt:
             {
                 if (a0 == null || a1 == null || a2 == null || !MdCanonicalIndex(a1) || !MdCanonicalIndex(a2) ||

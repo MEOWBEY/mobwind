@@ -710,6 +710,7 @@ public static partial class Decompiler
                         Interlocked.Add(ref initializersMoved, ConstructorInitializers.Apply(tree));
                         if (hasMarkers) Interlocked.Add(ref refLocalsGiven, RefLocals.Apply(tree));
                         FlattenNestedGuards.Apply(tree);
+                        SimplifyGotos.Apply(tree);
                         sanitizer?.Apply(tree);
                         var writer = new StringWriter();
                         tree.AcceptVisitor(new CSharpOutputVisitor(writer, format));

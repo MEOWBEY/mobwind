@@ -43,15 +43,19 @@ public sealed partial class HirBuilder
             return null;
         }
         if (node.Op == Op.ZExt && node.Type == VT.I64 && node.In[0].Type == VT.I32 &&
-            Eval(node.In[0]) is SRuntimeExtent { Form: RuntimeExtent.Value } size) return size;
-        if (node.Type != VT.I64 || node.In.Length != 2) return null;
+            Eval(node.In[0]) is SRuntimeExtent size) return size;
+        if (node.Type is not (VT.I64 or VT.I32) || node.In.Length != 2) return null;
         if (node.Op == Op.Add && node.In[1].IsConstValue(15) &&
             Eval(node.In[0]) is SRuntimeExtent { Form: RuntimeExtent.Value } bytes)
             return new SRuntimeExtent(bytes.Type, RuntimeExtent.PlusFifteen);
-        if (node.Op == Op.And && node.In[1].IsConst && node.In[1].UImm is 0x1FFFFFFF0UL or 0xFFFFFFFFFFFFFFF0UL &&
+        if (node.Op == Op.And && node.In[1].IsConst &&
+            (node.Type == VT.I64 && node.In[1].UImm is 0x1FFFFFFF0UL or 0xFFFFFFFFFFFFFFF0UL ||
+             node.Type == VT.I32 && (uint)node.In[1].UImm == 0xFFFFFFF0u) &&
             Eval(node.In[0]) is SRuntimeExtent { Form: RuntimeExtent.PlusFifteen } rounded)
             return new SRuntimeExtent(rounded.Type, RuntimeExtent.StackAligned);
-        if (node.Op == Op.Sub && StackOffsetOf(node.In[0], 0) != null &&
+        if (node.Type != VT.I64) return null;
+        if (node.Op == Op.Sub &&
+            (StackOffsetOf(node.In[0], 0) != null || _runtimeValueTemps.ContainsKey(node.In[0])) &&
             Eval(node.In[1]) is SRuntimeExtent { Form: RuntimeExtent.StackAligned } extent)
         {
             if (!_runtimeValueTemps.TryGetValue(node, out HVar? variable))
