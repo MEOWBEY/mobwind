@@ -182,14 +182,16 @@ public sealed partial class HirBuilder
     internal bool RuntimeBlockReadsOnly(Node call, int inputIndex) =>
         inputIndex == 1 && RuntimeBlockExtent(call, inputIndex) > 0;
 
-    private bool TryRefineTypedFrameSlot(int frameOffset, TypeSig type, int size)
+    private bool TryRefineTypedFrameSlot(int frameOffset, TypeSig type, int size, bool allowFirstFieldMatch = false)
     {
         if (FrameConflicts.Contains(frameOffset) || !Nameable(type) || Open(type)) return false;
         if (_frameTypes.TryGetValue(frameOffset, out TypeSig? held))
         {
             if (held.Key == type.Key) return false;
-            if (held is not PrimitiveSig { Element: Rewind.Runtime.Il2CppTypeEnum.I1 or Rewind.Runtime.Il2CppTypeEnum.U1 or Rewind.Runtime.Il2CppTypeEnum.I2 or Rewind.Runtime.Il2CppTypeEnum.U2 or Rewind.Runtime.Il2CppTypeEnum.I4 or Rewind.Runtime.Il2CppTypeEnum.U4 or Rewind.Runtime.Il2CppTypeEnum.I8 or Rewind.Runtime.Il2CppTypeEnum.U8 } ||
-                _p.Layouts.SizeOf(held).Size != size)
+            bool sameSizePrimitive = held is PrimitiveSig { Element: Rewind.Runtime.Il2CppTypeEnum.I1 or Rewind.Runtime.Il2CppTypeEnum.U1 or Rewind.Runtime.Il2CppTypeEnum.I2 or Rewind.Runtime.Il2CppTypeEnum.U2 or Rewind.Runtime.Il2CppTypeEnum.I4 or Rewind.Runtime.Il2CppTypeEnum.U4 or Rewind.Runtime.Il2CppTypeEnum.I8 or Rewind.Runtime.Il2CppTypeEnum.U8 } &&
+                _p.Layouts.SizeOf(held).Size == size;
+            bool firstFieldMatch = allowFirstFieldMatch && MatchesFirstInstanceField(type, held);
+            if (!sameSizePrimitive && !firstFieldMatch)
                 return false;
         }
         if (_frameTypes.Any(p => p.Key != frameOffset && p.Key < (long)frameOffset + size &&
@@ -203,6 +205,24 @@ public sealed partial class HirBuilder
         RefinedFrameTypes[frameOffset] = type;
         FrameTypesRefined = true;
         return true;
+    }
+
+    /// <summary>
+    /// True when <paramref name="held"/> matches the unique instance field at offset 0 of closed value
+    /// type <paramref name="owner"/> (e.g. a spilled KeyValuePair&lt;string, int&gt; whose slot was
+    /// initially typed as its offset-0 string field).
+    /// </summary>
+    private bool MatchesFirstInstanceField(TypeSig owner, TypeSig held)
+    {
+        if (!owner.IsValueType || Open(owner) || owner.Definition is not { } def) return false;
+        var lay = _p.Layouts.Of(owner);
+        if (!lay.Known) return false;
+        var atZero = lay.Fields.Where(f => !f.Field.IsStatic && !f.Field.IsLiteral && f.Offset == 0).ToArray();
+        if (atZero.Length != 1) return false;
+        TypeSig fieldType = atZero[0].Type ?? (owner is GenericInstSig inst && ReferenceEquals(inst.Definition, def)
+            ? _m.Sigs.Substitute(atZero[0].Field.Type, inst.Arguments, [])
+            : atZero[0].Field.Type);
+        return fieldType.Key == held.Key;
     }
 
     // Shared generic code (e.g. List<T>.Enumerator.Current) copies a closed reference T via

@@ -3313,17 +3313,19 @@ public sealed partial class HirBuilder
         if (owner.IsValueType)
         {
             target = LocationOf(obj, null);
-            if (target?.Type is { } held)
-            {
+            TypeSig? held = target?.Type;
+            if (target != null && held != null)
                 target = AtStart(target, held, owner);
-                if (target.Type?.Key != owner.Key && IsFrameAddress(obj, out int frameOff) &&
-                    !Open(owner) && Nameable(owner) && !FrameConflicts.Contains(frameOff) &&
-                    _p.Layouts.SizeOf(owner) is { Known: true, Size: > 0 } ownerLay &&
-                    held is PrimitiveSig { Element: Il2CppTypeEnum.I1 or Il2CppTypeEnum.U1 or Il2CppTypeEnum.I2 or Il2CppTypeEnum.U2 or Il2CppTypeEnum.I4 or Il2CppTypeEnum.U4 or Il2CppTypeEnum.I8 or Il2CppTypeEnum.U8 } &&
-                    _p.Layouts.SizeOf(held) is { Known: true } heldLay && heldLay.Size == ownerLay.Size)
-                {
-                    TryRefineTypedFrameSlot(frameOff, owner, ownerLay.Size);
-                }
+            if (target?.Type?.Key != owner.Key && IsFrameAddress(obj, out int frameOff) &&
+                !Open(owner) && Nameable(owner) && !FrameConflicts.Contains(frameOff) &&
+                _p.Layouts.SizeOf(owner) is { Known: true, Size: > 0 } ownerLay &&
+                _l.Frame.Any(f => f.Offset <= frameOff && (long)frameOff + ownerLay.Size <= (long)f.Offset + f.Size))
+            {
+                bool sameSizePrim = held is PrimitiveSig { Element: Il2CppTypeEnum.I1 or Il2CppTypeEnum.U1 or Il2CppTypeEnum.I2 or Il2CppTypeEnum.U2 or Il2CppTypeEnum.I4 or Il2CppTypeEnum.U4 or Il2CppTypeEnum.I8 or Il2CppTypeEnum.U8 } &&
+                    _p.Layouts.SizeOf(held) is { Known: true } heldLay && heldLay.Size == ownerLay.Size;
+                bool firstField = held != null && MatchesFirstInstanceField(owner, held);
+                if (sameSizePrim || firstField)
+                    TryRefineTypedFrameSlot(frameOff, owner, ownerLay.Size, allowFirstFieldMatch: firstField);
             }
             if (target?.Type?.Key != owner.Key) return null;
         }
