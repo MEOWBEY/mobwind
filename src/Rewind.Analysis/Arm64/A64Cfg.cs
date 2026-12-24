@@ -314,14 +314,14 @@ public sealed partial class A64Cfg
             image.SectionAt(branch.Address) is not { IsExecutable: true, IsWritable: false } sourceSection ||
             (sourceSection.Flags & SectionFlags.Read) == 0 || sourceSection.End - branch.Address < 8 ||
             context.NextFunctionStart(start) != limit || !context.IsFunctionStart(start)) return false;
-        FunctionRange[] owners = image.FunctionTable.Where(r => r.Start < limit && start < r.End).Take(2).ToArray();
+        FunctionRange[] owners = image.OverlappingFunctions(start, limit, 2);
         if (owners is not [{ Chained: false } owner] || owner.Start != start || owner.End != limit) return false;
         ulong target = branch.Target;
         if (target > ulong.MaxValue - 8 ||
             context.IsFunctionStart(target) || context.IsFunctionStart(target + 4) ||
             image.SectionAt(target) is not { IsWritable: false } islandSection ||
             (islandSection.Flags & SectionFlags.Read) == 0 ||
-            image.FunctionTable.Any(r => r.Start < target + 8 && target < r.End)) return false;
+            image.HasFunctionOverlap(target, target + 8)) return false;
         ItaniumExceptionTable? table = elf.ExceptionTableOf(start);
         if (table == null) return false;
         ulong sourceAddress = branch.Address, sourceEnd = branch.NextAddress + 4;
@@ -349,7 +349,7 @@ public sealed partial class A64Cfg
             !image.IsMapped(target, 8) ||
             image.SectionAt(target) is not { IsExecutable: true, IsWritable: false } islandSection ||
             (islandSection.Flags & SectionFlags.Read) == 0 || islandSection.End - target < 8 ||
-            image.FunctionTable.Any(r => r.Start < target + 8 && target < r.End))
+            image.HasFunctionOverlap(target, target + 8))
             return null;
         A64Instruction load = A64Decoder.Decode(image.U32(target), target);
         A64Instruction back = A64Decoder.Decode(image.U32(target + 4), target + 4);

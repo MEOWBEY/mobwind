@@ -25,10 +25,17 @@ def load_report(run_dir: Path) -> dict[str, tuple[str, str]]:
     return rows
 
 
+def read_text(path: Path) -> str:
+    raw = path.read_bytes()
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16", errors="replace")
+    return raw.decode("utf-8", errors="replace")
+
+
 def parse_log(log_path: Path | None) -> dict[str, object]:
     if log_path is None or not log_path.exists():
         return {}
-    text = log_path.read_text(encoding="utf-8", errors="replace")
+    text = read_text(log_path)
     info: dict[str, object] = {}
     if m := re.search(
         r"method bodies:\s*(\d+)\s*with native code,\s*(\d+)\s*recovered completely,\s*(\d+)\s*with gaps.*?,\s*(\d+)\s*left as stubs\s*\((\d+)\s*ms\)",

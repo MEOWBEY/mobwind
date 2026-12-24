@@ -59,6 +59,81 @@ public abstract class NativeImage
     /// <summary>Function extents sorted by start address; empty when the format offers none.</summary>
     public List<FunctionRange> FunctionTable { get; } = [];
 
+    private sealed class FunctionRangeIndex(FunctionRange[] ranges, ulong[] starts, ulong[] maxEnds)
+    {
+        public readonly FunctionRange[] Ranges = ranges;
+        public readonly ulong[] Starts = starts;
+        public readonly ulong[] MaxEnds = maxEnds;
+    }
+
+    private volatile FunctionRangeIndex? _functionRangeIndex;
+
+    private FunctionRangeIndex GetFunctionRangeIndex()
+    {
+        int count = FunctionTable.Count;
+        FunctionRangeIndex? current = _functionRangeIndex;
+        if (current != null && current.Ranges.Length == count) return current;
+        var ranges = FunctionTable.ToArray();
+        var starts = new ulong[ranges.Length];
+        var maxEnds = new ulong[ranges.Length];
+        ulong runningMax = 0;
+        for (int i = 0; i < ranges.Length; i++)
+        {
+            starts[i] = ranges[i].Start;
+            if (ranges[i].End > runningMax) runningMax = ranges[i].End;
+            maxEnds[i] = runningMax;
+        }
+        current = new FunctionRangeIndex(ranges, starts, maxEnds);
+        _functionRangeIndex = current;
+        return current;
+    }
+
+    private static int UpperBoundStart(ulong[] starts, ulong value)
+    {
+        int lo = 0, hi = starts.Length;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (starts[mid] < value) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+
+    /// <summary>True when any entry in <see cref="FunctionTable"/> overlaps <c>[start, end)</c>.</summary>
+    public bool HasFunctionOverlap(ulong start, ulong end)
+    {
+        if (end <= start || FunctionTable.Count == 0) return false;
+        FunctionRangeIndex index = GetFunctionRangeIndex();
+        int i = UpperBoundStart(index.Starts, end) - 1;
+        while (i >= 0 && index.MaxEnds[i] > start)
+        {
+            if (index.Ranges[i].End > start) return true;
+            i--;
+        }
+        return false;
+    }
+
+    /// <summary>Returns up to <paramref name="maxCount"/> entries from <see cref="FunctionTable"/> overlapping <c>[start, end)</c>.</summary>
+    public FunctionRange[] OverlappingFunctions(ulong start, ulong end, int maxCount)
+    {
+        if (end <= start || maxCount <= 0 || FunctionTable.Count == 0) return [];
+        FunctionRangeIndex index = GetFunctionRangeIndex();
+        var hits = new List<FunctionRange>(Math.Min(maxCount, 4));
+        int i = UpperBoundStart(index.Starts, end) - 1;
+        while (i >= 0 && index.MaxEnds[i] > start)
+        {
+            if (index.Ranges[i].End > start)
+            {
+                hits.Add(index.Ranges[i]);
+                if (hits.Count >= maxCount) break;
+            }
+            i--;
+        }
+        hits.Reverse();
+        return hits.ToArray();
+    }
+
     public bool Is64Bit => PointerSize == 8;
 
     /// <summary>True for writable memory that is constant once the image is loaded and relocated (an ELF's RELRO segment).</summary>

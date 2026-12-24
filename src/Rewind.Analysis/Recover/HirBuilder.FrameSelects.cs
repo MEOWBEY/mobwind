@@ -16,15 +16,16 @@ public sealed partial class HirBuilder
             !IsFrameAddress(select.In[1], out int left) || !IsFrameAddress(select.In[2], out int right)) return null;
         if (CompleteFrameSelect(select, left, right) is { } whole) return whole;
         int width = 0;
-        foreach (Node user in _fn.Blocks.SelectMany(block => block.Phis.Concat(block.Nodes)))
-        {
-            if (user.Dead || !user.In.Contains(select)) continue;
-            if (user.Op is not (Op.Load or Op.Store) || user.In.Length != (user.Op == Op.Load ? 1 : 2) ||
-                !ReferenceEquals(user.In[0], select) || user.Op == Op.Store && ReferenceEquals(user.In[1], select)) return null;
-            int bytes = user.Op == Op.Load ? user.Type.Bytes() : user.In[1].Type.Bytes();
-            if (bytes <= 0 || width != 0 && bytes != width) return null;
-            width = bytes;
-        }
+        if (_uses.TryGetValue(select, out List<Node>? selectUsers))
+            foreach (Node user in selectUsers)
+            {
+                if (user.Dead) continue;
+                if (user.Op is not (Op.Load or Op.Store) || user.In.Length != (user.Op == Op.Load ? 1 : 2) ||
+                    !ReferenceEquals(user.In[0], select) || user.Op == Op.Store && ReferenceEquals(user.In[1], select)) return null;
+                int bytes = user.Op == Op.Load ? user.Type.Bytes() : user.In[1].Type.Bytes();
+                if (bytes <= 0 || width != 0 && bytes != width) return null;
+                width = bytes;
+            }
         if (width == 0) return null;
         PLocation? Exact(int at)
         {
@@ -128,25 +129,26 @@ public sealed partial class HirBuilder
         if (Whole(left) is not { } a || Whole(right) is not { } b || a.Type.Key != b.Type.Key) return null;
         int size = _p.Layouts.SizeOf(a.Type).Size;
         bool used = false;
-        foreach (Node user in _fn.Blocks.SelectMany(block => block.Phis.Concat(block.Nodes)))
-        {
-            if (user.Dead || !user.In.Contains(select)) continue;
-            used = true;
-            if (user.Op is Op.Load or Op.Store && user.In.Length == (user.Op == Op.Load ? 1 : 2) &&
-                ReferenceEquals(user.In[0], select) &&
-                (user.Op != Op.Store || !ReferenceEquals(user.In[1], select)))
+        if (_uses.TryGetValue(select, out List<Node>? completeUsers))
+            foreach (Node user in completeUsers)
             {
-                int width = user.Op == Op.Load ? user.Type.Bytes() : user.In[1].Type.Bytes();
-                if (width > 0 && width <= size) continue;
-                return null;
+                if (user.Dead) continue;
+                used = true;
+                if (user.Op is Op.Load or Op.Store && user.In.Length == (user.Op == Op.Load ? 1 : 2) &&
+                    ReferenceEquals(user.In[0], select) &&
+                    (user.Op != Op.Store || !ReferenceEquals(user.In[1], select)))
+                {
+                    int width = user.Op == Op.Load ? user.Type.Bytes() : user.In[1].Type.Bytes();
+                    if (width > 0 && width <= size) continue;
+                    return null;
+                }
+                if (user.Op is not (Op.Call or Op.TailCall) ||
+                    user.Aux is not CallInfo { Intrinsic: null } info || info.Slots.Count != user.In.Length ||
+                    info.Slots.Distinct().Count() != info.Slots.Count) return null;
+                for (int i = 0; i < user.In.Length; i++)
+                    if (ReferenceEquals(user.In[i], select) &&
+                        info.Slots[i].Kind is not (ArgSlotKind.IntReg or ArgSlotKind.Stack)) return null;
             }
-            if (user.Op is not (Op.Call or Op.TailCall) ||
-                user.Aux is not CallInfo { Intrinsic: null } info || info.Slots.Count != user.In.Length ||
-                info.Slots.Distinct().Count() != info.Slots.Count) return null;
-            for (int i = 0; i < user.In.Length; i++)
-                if (ReferenceEquals(user.In[i], select) &&
-                    info.Slots[i].Kind is not (ArgSlotKind.IntReg or ArgSlotKind.Stack)) return null;
-        }
         if (!used) return null;
         TypeSig reference = _m.Sigs.ByRef(a.Type);
         var pointer = new HSelect(Condition(select.In[0]),

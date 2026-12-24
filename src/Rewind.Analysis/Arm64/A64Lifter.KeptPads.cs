@@ -5,7 +5,9 @@ namespace Rewind.Analysis.Arm64;
 
 public sealed partial class A64Lifter
 {
-    private static readonly bool NoPadStates = Environment.GetEnvironmentVariable("REWIND_NO_PAD_STATES") != null;
+    private static readonly bool NoPadStatesEnv = Environment.GetEnvironmentVariable("REWIND_NO_PAD_STATES") != null;
+    private static bool NoPadStatesOverride { get; set; }
+    private static bool NoPadStates => NoPadStatesEnv || NoPadStatesOverride;
 
     /// <summary>Call address -> the region and index in that region's kept pad list (0 = primary).</summary>
     private readonly Dictionary<ulong, (int Region, int Pad)> _padStates = [];

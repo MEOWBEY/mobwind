@@ -329,14 +329,31 @@ internal static partial class Program
 
     private static void LandingPadRejectionsDelta()
     {
+        PropertyInfo padOverride = typeof(A64Lifter).GetProperty("NoPadStatesOverride", BindingFlags.NonPublic | BindingFlags.Static)!;
         void Reject(string name, Action<PadFixture> alter, string? diagnostic = null)
         {
-            var f = new PadFixture(); alter(f); Function function = f.Lift();
+            var f = new PadFixture(); alter(f);
+            bool prev = (bool)padOverride.GetValue(null)!;
+            Function function;
+            try
+            {
+                if (diagnostic != null) padOverride.SetValue(null, true);
+                function = f.Lift();
+            }
+            finally { padOverride.SetValue(null, prev); }
             Check(function.Problems.Any(p => p.Contains(diagnostic ?? "exception handling not reconstructed")),
                 name + " must preserve the existing EH rejection: " + string.Join("; ", function.Problems));
             Check(function.TryRegions.Count == 0, name + " must not publish a partially proved merged handler");
         }
+        void KeepSeparate(string name, Action<PadFixture> alter)
+        {
+            var f = new PadFixture(); alter(f);
+            Function function = f.Lift();
+            Check(function.Problems.Count == 0 && function.TryRegions.Count == 1,
+                name + " must preserve distinct landing pads via pad-state dispatch: " + string.Join("; ", function.Problems));
+        }
         const string oldFailure = "the landing pads of one try region set up registers differently";
+        KeepSeparate("different source dependency (kept pads)", f => f.W(0x134, 0xAA0103F3));
         Reject("different source dependency", f => f.W(0x134, 0xAA0103F3), oldFailure); // mov x19,x1
         Reject("different store value", f => f.W(0x16C, 0xF9000009), oldFailure); // str x9,[x0]
         Reject("different PC-relative page", f => f.W(0x138, PadFixture.Adrp(0, 0x138, 0x9000)), oldFailure);
