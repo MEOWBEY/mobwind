@@ -15,15 +15,21 @@ When Unity builds a game with IL2CPP, it translates C# to C++, compiles that to 
 
 ---
 
-## Representative Benchmark (Unity 6000.3, Android ARM64, Metadata v39)
+## Representative Benchmarks (Android ARM64, Metadata v31.1 & v39)
 
-Measured on a production Unity 6000.3.22f1 Android ARM64 IL2CPP build (141 assemblies, 22,638 types, 170,228 methods, `libil2cpp.so` 80.4 MB):
+Measured across **three distinct production Unity IL2CPP Android ARM64 builds** (Unity `6000.0.82f1` `v31.1`, `6000.3.12f1` `v39`, and `6000.3.22f1` `v39`):
 
-| Target | Upstream (`ceb8ac02`) | `kudeed` (`5e2c3c39`) | **`mobwind`** | Notes |
+| Target | Upstream | `kudeed` (`5e2c3c39`) | **`mobwind`** | Notes |
 |---|---:|---:|---:|---|
-| Primary game assembly (24,016 bodies) | 80.93% (`19,437`) | 92.57% (`22,232`) | **98.48% (`23,652`)** | **2** stubs, **0** build warnings |
-| Application framework assembly (11,222 bodies) | — | — | **97.62% (`10,955`)** | 0 regressions, **153 / 211** generic defs clean |
-| `Newtonsoft.Json` (3,735 bodies) | — | — | **96.04% (`3,587`)** | **+93** vs early fork baseline, **+12** generic/shared clean, 0 regressions |
+| Unity 6000.3.22f1 primary game (`24,016` bodies) | 80.93% (`19,437`) | 92.57% (`22,232`) | **98.48% (`23,652`)** | **2** stubs, **0** build warnings |
+| Unity 6000.0.82f1 (`v31.1`) `Assembly-CSharp` (`16,180` bodies) | 95.45% (`15,444`)* | 98.08% (`15,869`)* | **99.04% (`16,025`)** | **5** stubs (down from `13`), `331/442` generics |
+| Unity 6000.3.12f1 (`v39`) networking package (`2,434` bodies) | 94.62% (`2,303`) | 97.29% (`2,368`) | **100.00% (`2,434`)** | **0** gaps, **0** stubs, `-78%` `goto`s |
+| Unity 6000.3.12f1 (`v39`) `DOTween` (`703` bodies) | 96.73% (`680`)* | 95.45% (`671`)* | **98.29% (`691`)** | **0** stubs |
+| Unity 6000.0.82f1 (`v31.1`) `EasySave3` (`1,135` bodies) | 88.46% (`1,004`)* | 94.98% (`1,078`)* | **97.97% (`1,112`)** | **`181/243` generics** (vs `100` `kudeed`) |
+| Unity 6000.3.22f1 framework (`11,222` bodies) | — | — | **97.62% (`10,955`)** | 0 regressions, **153 / 211** generics |
+| Unity 6000.3.22f1 `Newtonsoft.Json` (`3,735` bodies) | — | — | **96.04% (`3,587`)** | **+93** vs early fork, **+12** generics |
+
+*\*Upstream (`080ff4c`) and `kudeed` (`5e2c3c39`) hit an unhandled Windows `IOException` during C# export on those runs; `mobwind` exited `0` cleanly on every target.*
 
 ### C# 9 Export & Compile-Readiness
 
@@ -36,7 +42,7 @@ Measured on a production Unity 6000.3.22f1 Android ARM64 IL2CPP build (141 assem
 ## Key Capabilities
 
 - **Cross-Function Copy Discovery & Incremental Recovery:** Thread-safe unconditional complete-body proof caching (`ProgramAnalysis.TryGetUnconditionalCopy`), deterministic fixed-point retry in `Decompiler.Run`, cycle guards against mutually recursive helper proofs, non-primitive struct-field nomination for untyped value-type addresses, symmetric small single-block class constructor expansion, and SHA-256-verified incremental triage (`--retry-incomplete <evidence-or-dir>` and `--method-filter <substring>`).
-- **Packed Small-Struct & Generic Unboxing Recovery:** Direct field projection in `ValueFromBits` for single-field float/double wrapper structs (including compiler-generated closure structs passed by reference), exact high-field unsigned threshold comparison lowering in `ScalarSignView.CompareHighFieldThreshold`, `HelperKind.UnboxAny` / `HelperKind.UnboxNullable` lowering (including `Nullable<T>` wrapping), and 32-bit `ZExt`/`And` plus chained multi-`alloca` tracking in `RuntimeSizedSem`.
+- **Packed Small-Struct & Generic Unboxing Recovery:** Direct field projection in `ValueFromBits` for single-field float/double wrapper structs (including compiler-generated closure structs passed by reference), exact high-field unsigned threshold comparison lowering in `ScalarSignView.CompareHighFieldThreshold` (including `System.Nullable<bool>` via `GetValueOrDefault()` and field receivers), `HelperKind.UnboxAny` / `HelperKind.UnboxNullable` lowering (without double-wrapping `Nullable<T>`), reference-shared generic virtual call binding, and 32-bit `ZExt`/`And` plus chained multi-`alloca` tracking in `RuntimeSizedSem`.
 - **ARM64 Interface, Delegate & Generic Recovery:** Structural `Arm64InterfaceInvoker` slot-shape matching (stripping leaked stack captures before `StackSplitting`), `Arm64GenericFieldGetterShape` RGCTX lowering, closed `GenericInstSig` / `SzArraySig` covariance in `WiderGetterResult`, and dynamic `Il2CppClass` offsets across Unity versions.
 - **Control Flow & Exception Handling:** Multi-entry try region carving (`A64Lifter.MultiEntryTries`), kept landing-pad routing (`A64Lifter.KeptPads`), small-constant `Phi` narrowing (`DeadFinallyBranches`), and acyclic `ThrowsOut` rethrow-tail cloning with synthetic frame-slot support (`__cxa_allocate_exception` / `__cxa_throw`).
 - **ARM64 Lifting & Math:** `VecKind.Rev32`, narrowed/pre-shifted Granlund-Montgomery `ConstantDivisions`, and O(log N) lock-free prefix-max-end `FunctionTable` overlap queries (`NativeImage.cs`).

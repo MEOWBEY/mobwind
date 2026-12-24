@@ -32,11 +32,14 @@ public sealed partial class HirBuilder
     {
         MethodDef method = named.Method;
         TypeSig[] classes = named.Inst?.ClassArguments ?? [], methods = named.Inst?.MethodArguments ?? [];
+        bool allowSharedOpen = !_abi.UsesFullySharedRuntime &&
+            (_method.GenericParameters.Length != 0 || _method.DeclaringType.GenericParameters.Length != 0);
         if (method.IsStatic || !method.IsVirtual || !method.HasSlot || method.Slot != entry.Slot ||
             method.DeclaringType.IsValueType || methods.Length == 0 ||
             methods.Length != method.GenericParameters.Length ||
             classes.Length != method.DeclaringType.GenericParameters.Length ||
-            classes.Any(Open) || methods.Any(Open) || classes.Any(t => !Nameable(t)) ||
+            (!allowSharedOpen && (classes.Any(Open) || methods.Any(Open))) ||
+            classes.Any(t => !Nameable(t)) ||
             methods.Any(t => !Nameable(t)) || named.Inst != null && !ReferenceEquals(named.Inst.Method, method) ||
             (method.Flags & MethodDef.PInvokeImpl) != 0) return false;
         TypeSig? receiver = Peek(entry.Object) switch

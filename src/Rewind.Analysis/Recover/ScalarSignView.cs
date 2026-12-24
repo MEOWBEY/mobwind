@@ -98,10 +98,26 @@ internal static class ScalarSignView
         }
         else return null;
 
-        if (structNode.Type is not (VT.I32 or VT.I64) || constNode.Type != structNode.Type ||
-            structValue is not HLocal local ||
-            local.Variable.Type is not TypeDefSig { Definition: { IsValueType: true, IsEnum: false } definition } type ||
-            type.ContainsGenericParameter || structValue.Type != null && structValue.Type.Key != type.Key)
+        if (structNode.Type is not (VT.I32 or VT.I64) || constNode.Type != structNode.Type)
+            return null;
+
+        TypeSig? type = structValue switch
+        {
+            HLocal local => local.Variable.Type,
+            HField { Object: HArg or HLocal or null } field => field.Type,
+            _ => null,
+        };
+        if (type == null || structValue!.Type != null && structValue.Type.Key != type.Key)
+            return null;
+
+        bool isNullableBool = type is GenericInstSig
+        {
+            Definition: { Namespace: "System", Name: "Nullable`1", IsValueType: true },
+            Arguments: [PrimitiveSig { Element: Il2CppTypeEnum.Boolean }],
+        };
+        if (!isNullableBool && (type is not TypeDefSig { Definition: { IsValueType: true, IsEnum: false } } || type.ContainsGenericParameter))
+            return null;
+        if (type.Definition is not { IsValueType: true, IsEnum: false } definition)
             return null;
 
         TypeLayout layout = layouts(type);
@@ -112,7 +128,7 @@ internal static class ScalarSignView
         foreach (FieldSlot slot in layout.Fields)
             if (slot.Size <= 0 || slot.Size > layout.Size || slot.Offset < 0 || slot.Offset > layout.Size - slot.Size ||
                 slot.Field.IsStatic || !ReferenceEquals(slot.Field.DeclaringType, definition) ||
-                slot.Field.Type.Key != slot.Type.Key || ScalarBytes(slot.Type) != slot.Size) return null;
+                (!isNullableBool && slot.Field.Type.Key != slot.Type.Key) || ScalarBytes(slot.Type) != slot.Size) return null;
         for (int i = 0; i < layout.Fields.Length; i++)
             for (int j = i + 1; j < layout.Fields.Length; j++)
                 if (layout.Fields[i].Offset < layout.Fields[j].Offset + layout.Fields[j].Size &&
@@ -133,8 +149,23 @@ internal static class ScalarSignView
         else if (!constLeft && op == Op.CmpLtU && threshold == mask + 1) wantNonZero = false; // s <u mask+1
         else return null;
 
-        var receiver = new HLocal(local.Variable) { Type = type };
+        HExpr receiver = structValue is HLocal loc
+            ? new HLocal(loc.Variable) { Type = type }
+            : structValue;
+        TypeSig boolType = sigs.Primitive(Il2CppTypeEnum.Boolean);
         HExpr read;
+        if (isNullableBool)
+        {
+            if (top.Offset != 1 || top.Size != 1 || top.Type is not PrimitiveSig { Element: Il2CppTypeEnum.Boolean })
+                return null;
+            MethodDef? getOrDefault = definition.Methods.FirstOrDefault(m =>
+                m.Name == "GetValueOrDefault" && !m.IsStatic && !m.IsVirtual && !m.IsAbstract &&
+                m.Parameters.Length == 0 && m.GenericParameters.Length == 0 &&
+                (m.Flags & MethodDef.AccessMask) == 6);
+            if (getOrDefault == null) return null;
+            read = new HCall { Method = getOrDefault, DeclaringType = type, This = receiver, Arguments = [], Type = boolType };
+            return wantNonZero ? read : new HUnary(HUnaryOp.LogicalNot, read) { Type = boolType };
+        }
         if ((top.Field.Attrs & FieldDef.AccessMask) == 6)
         {
             read = new HField { Object = receiver, Field = top.Field, DeclaringType = type, Type = top.Type };
@@ -148,7 +179,6 @@ internal static class ScalarSignView
         }
         else return null;
 
-        TypeSig boolType = sigs.Primitive(Il2CppTypeEnum.Boolean);
         if (top.Type is PrimitiveSig { Element: Il2CppTypeEnum.Boolean })
             return wantNonZero ? read : new HUnary(HUnaryOp.LogicalNot, read) { Type = boolType };
         return new HCompare(wantNonZero ? HCompareOp.Ne : HCompareOp.Eq, read, new HConst(top.Size == 8 ? 0L : 0, top.Type))
