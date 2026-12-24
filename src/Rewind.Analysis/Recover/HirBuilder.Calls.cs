@@ -901,6 +901,7 @@ public sealed partial class HirBuilder
     {
         if (EmitCopyInitializationBoundary(call)) return;
         if (EmitStructuredCleanup(call, tail)) return;
+        if (EmitArm64OutlinedCleanup(call, tail)) return;
         var info = (CallInfo)call.Aux!;
         if (info.Intrinsic != null)
         {

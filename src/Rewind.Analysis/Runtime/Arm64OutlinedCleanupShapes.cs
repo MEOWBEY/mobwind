@@ -169,7 +169,8 @@ public static class Arm64OutlinedCleanupShapes
         if (c[i] is not { Op: A64Op.AddImm, Is64: true, Rd: 10, Rn: 10, Imm: 16 }) return false; i++;
         if (c[i] is not { Op: A64Op.BCond, Cond: 1 } bne || bne.Target != loopStart) return false; i++;
         if (!IsMov(c[i], 0, 20)) return false; i++;
-        if (c[i] is not { Op: A64Op.MovZ, Is64: false, Rd: 2, Imm: 0, Amount: 0 }) return false; i++;
+        if (!(c[i] is { Op: A64Op.MovZ, Is64: false, Rd: 2, Imm: 0, Amount: 0 } ||
+              IsMov(c[i], 2, A64Instruction.Zr, is64: false))) return false; i++;
         if (c[i].Op != A64Op.Bl || !IsInterfaceSlow(program, c[i].Target)) return false; i++;
         if (c[i].Op != A64Op.B || c[i].Target != address + (ulong)(i + 4) * 4) return false; i++;
         if (!IsMem(c[i], A64Op.Ldr, 9, 10, 0, size: 4, signed: true)) return false; i++;

@@ -1148,6 +1148,7 @@ public sealed partial class HirBuilder
         PlanMethodInfoInvokers();
         PlanInterfaceInvokerDispatches();
         PlanStructuredCleanupFrames();
+        PlanArm64OutlinedCleanups();
         PlanUncheckedDelegateViews();
         PlanOriginalInvokers();
         _building = true;
