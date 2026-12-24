@@ -562,7 +562,44 @@ public static partial class Decompiler
     {
         var result = new DecompileResult();
         string fullPath = Path.GetFullPath(assemblyPath);
-        WriteSource(fullPath, Path.GetDirectoryName(fullPath)!, targetDirectory, result, options, null);
+        string directory = Path.GetDirectoryName(fullPath)!;
+        NameSanitizer? sanitizer = null;
+        if (options.SanitizeNames)
+        {
+            var opened = new List<PEFile>();
+            try
+            {
+                var main = new PEFile(fullPath);
+                opened.Add(main);
+                var readers = new List<MetadataReader> { main.Metadata };
+                foreach (string sibling in Directory.EnumerateFiles(directory, "*.dll"))
+                {
+                    if (string.Equals(Path.GetFullPath(sibling), fullPath, StringComparison.OrdinalIgnoreCase)) continue;
+                    try
+                    {
+                        var pe = new PEFile(sibling);
+                        opened.Add(pe);
+                        readers.Add(pe.Metadata);
+                    }
+                    catch (Exception e) when (e is not OutOfMemoryException and not StackOverflowException)
+                    {
+                        // Skip non-managed or unreadable sibling files.
+                    }
+                }
+                sanitizer = new NameSanitizer(readers.ToArray());
+            }
+            finally
+            {
+                foreach (PEFile pe in opened) pe.Dispose();
+            }
+        }
+        WriteSource(fullPath, directory, targetDirectory, result, options, sanitizer);
+        if (sanitizer != null)
+        {
+            string map = Path.Combine(targetDirectory, "name-map.tsv");
+            sanitizer.WriteMap(map);
+            options.Log($"names:    {sanitizer.Written} names sanitized; map written to {map}");
+        }
         return result;
     }
 

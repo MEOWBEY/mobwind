@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Reflection.Metadata;
 using System.Security.Cryptography;
 using System.Text;
 using ICSharpCode.Decompiler.CSharp.Syntax;
@@ -60,6 +61,47 @@ public sealed class NameSanitizer
                 foreach (ParamDef p in m.Parameters) Note(p.Name, Kind.Parameter);
             }
         }
+        FinalizeChoices();
+    }
+
+    /// <summary>
+    /// Builds a deterministic sanitizer directly from one or more managed PE metadata readers
+    /// (used by <c>rewind source --sanitize-names</c> when no <see cref="Il2CppModel"/> is loaded).
+    /// </summary>
+    public NameSanitizer(params MetadataReader[] readers)
+    {
+        foreach (MetadataReader reader in readers)
+        {
+            foreach (TypeDefinitionHandle handle in reader.TypeDefinitions)
+            {
+                TypeDefinition type = reader.GetTypeDefinition(handle);
+                Note(reader.GetString(type.Name), Kind.Type);
+                foreach (string part in reader.GetString(type.Namespace).Split('.', StringSplitOptions.RemoveEmptyEntries))
+                    Note(part, Kind.Namespace);
+                foreach (GenericParameterHandle gp in type.GetGenericParameters())
+                    Note(reader.GetString(reader.GetGenericParameter(gp).Name), Kind.TypeParameter);
+                foreach (FieldDefinitionHandle fh in type.GetFields())
+                    Note(reader.GetString(reader.GetFieldDefinition(fh).Name), Kind.Field);
+                foreach (PropertyDefinitionHandle ph in type.GetProperties())
+                    Note(reader.GetString(reader.GetPropertyDefinition(ph).Name), Kind.Property);
+                foreach (EventDefinitionHandle eh in type.GetEvents())
+                    Note(reader.GetString(reader.GetEventDefinition(eh).Name), Kind.Event);
+                foreach (MethodDefinitionHandle mh in type.GetMethods())
+                {
+                    MethodDefinition m = reader.GetMethodDefinition(mh);
+                    Note(reader.GetString(m.Name), Kind.Method);
+                    foreach (GenericParameterHandle gp in m.GetGenericParameters())
+                        Note(reader.GetString(reader.GetGenericParameter(gp).Name), Kind.TypeParameter);
+                    foreach (ParameterHandle prh in m.GetParameters())
+                        Note(reader.GetString(reader.GetParameter(prh).Name), Kind.Parameter);
+                }
+            }
+        }
+        FinalizeChoices();
+    }
+
+    private void FinalizeChoices()
+    {
         // Every legal name is spoken for; then the others in a fixed order, so that the rare name whose first
         // choice is taken gets the same second choice every time.
         foreach (string name in _kinds.Keys)

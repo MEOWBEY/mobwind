@@ -40,7 +40,7 @@ internal static class Program
           --source-type <name>  source: exact top-level type to export (repeatable)
           --state-machines       decompile: write iterators and async methods as the classes the compiler made of
                                  them (no "yield return" or "await")
-          --sanitize-names       decompile: in the source, write names that are no C# identifiers (compiler-made
+          --sanitize-names       decompile/source: in the source, write names that are no C# identifiers (compiler-made
                                  names, names a renaming tool left) as legal ones, the same one for the same name
                                  everywhere, and list them in name-map.tsv; the assemblies keep the original names
           --signatures <path>    decompile: signature file or folder for recognizing runtime functions
@@ -392,6 +392,7 @@ internal static class Program
         var options = new DecompileOptions
         {
             StateMachines = o.StateMachines,
+            SanitizeNames = o.SanitizeNames,
             RawClosures = o.RawClosures,
             PreserveFloatBoundaries = !o.NoSourceFp32,
             SourceTypes = o.SourceTypes.Count == 0 ? null : new HashSet<string>(o.SourceTypes, StringComparer.Ordinal),

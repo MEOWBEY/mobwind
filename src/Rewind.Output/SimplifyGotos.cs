@@ -15,12 +15,18 @@ namespace Rewind.Output;
 /// 3. Fallthrough removal: <c>goto L;</c> whose next normal-flow statement is <c>L:</c>
 ///    (walking out of enclosing <c>if</c>/<c>else</c>/plain blocks, never crossing loops,
 ///    <c>switch</c>, or EH/<c>using</c>/<c>lock</c>/<c>fixed</c> boundaries) is deleted.
-/// 4. Dead-label removal: unreferenced <c>LabelStatement</c> nodes are deleted.
-/// 5. Empty-<c>else</c> cleanup: empty <c>else { }</c> blocks left behind are removed.
+/// 4. Forward-skip inversion: <c>if (cond) { goto L; } s1..sk; L:</c> (when <c>s1..sk</c>
+///    contains no labels and declares no locals used after <c>L:</c>) becomes
+///    <c>if (!cond) { s1..sk; } L:</c>.
+/// 5. Two-statement terminator inlining: <c>goto L;</c> (up to 4 uses) targeting
+///    <c>simpleAssign; terminator;</c> in the same EH/loop scope is inlined.
+/// 6. Dead-label removal &amp; empty-<c>else</c> cleanup.
 /// </summary>
 internal static class SimplifyGotos
 {
-    private const int MaxRounds = 12;
+    private const int MaxRounds = 16;
+    private const int MaxInvertNestingDepth = 12;
+    private const int MaxTwoStatementInlineUses = 4;
 
     public static int Apply(AstNode tree)
     {
@@ -84,19 +90,53 @@ internal static class SimplifyGotos
                     changed++;
                 }
 
-                // 3. Terminator inlining: return, pure return expr, pure throw new T(), break, continue.
+                // 3. Terminator inlining: return, pure return expr, pure throw, break, continue,
+                //    plus short 2-statement (simpleAssign; terminator) tails with <= 4 references.
+                var useCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+                foreach (GotoStatement g in gotos)
+                    if (g.Parent != null && g.Label is { } ul)
+                        useCounts[ul] = useCounts.GetValueOrDefault(ul) + 1;
+
                 foreach (GotoStatement g in gotos.ToList())
                 {
                     if (g.Parent == null || g.Label is not { } targetName) continue;
                     if (!labels.TryGetValue(targetName, out LabelStatement? label)) continue;
                     if (NextStatement(label) is not Statement target) continue;
                     if (!SameEhScope(g, label, body)) continue;
-                    if (!CanInlineTerminator(target, g, label, body, localNames)) continue;
 
-                    g.ReplaceWith((Statement)target.Clone());
-                    gotos.Remove(g);
-                    changed++;
+                    if (CanInlineTerminator(target, g, label, body, localNames))
+                    {
+                        g.ReplaceWith((Statement)target.Clone());
+                        gotos.Remove(g);
+                        changed++;
+                        continue;
+                    }
+
+                    if (useCounts.GetValueOrDefault(targetName) <= MaxTwoStatementInlineUses &&
+                        target is ExpressionStatement { Expression: AssignmentExpression assign } &&
+                        IsSafePureExpr(assign, g, label, body, localNames, allowUnshadowedFields: false) &&
+                        NextStatement(target) is Statement second &&
+                        CanInlineTerminator(second, g, label, body, localNames))
+                    {
+                        if (g.Parent is BlockStatement parentBlock)
+                        {
+                            parentBlock.Statements.InsertBefore(g, (Statement)target.Clone());
+                            g.ReplaceWith((Statement)second.Clone());
+                        }
+                        else
+                        {
+                            var block = new BlockStatement();
+                            block.Statements.Add((Statement)target.Clone());
+                            block.Statements.Add((Statement)second.Clone());
+                            g.ReplaceWith(block);
+                        }
+                        gotos.Remove(g);
+                        changed++;
+                    }
                 }
+
+                // 3b. Invert simple forward-skip guards: if (cond) { goto L; } s1..sk; L:
+                changed += InvertForwardSkips(body);
 
                 // 4. Remove empty else {} blocks created by fallthrough removal.
                 foreach (IfElseStatement ifStmt in DescendantsInCallable<IfElseStatement>(body).ToList())
@@ -300,9 +340,10 @@ internal static class SimplifyGotos
         switch (target)
         {
             case ReturnStatement ret:
-                return ret.Expression == null || IsSafePureReturnExpr(ret.Expression, g, label, root, parameters);
+                return ret.Expression == null || IsSafePureExpr(ret.Expression, g, label, root, parameters, allowUnshadowedFields: true);
             case ThrowStatement thr:
-                return thr.Expression is ObjectCreateExpression { Arguments.Count: 0, Initializer: null };
+                return thr.Expression is ObjectCreateExpression { Arguments.Count: 0, Initializer: null } ||
+                       (thr.Expression is IdentifierExpression tid && IsSafePureExpr(tid, g, label, root, parameters, allowUnshadowedFields: false));
             case BreakStatement:
                 return EnclosingBreakTarget(g, root) is { } bt && ReferenceEquals(bt, EnclosingBreakTarget(label, root));
             case ContinueStatement:
@@ -312,12 +353,10 @@ internal static class SimplifyGotos
         }
     }
 
-    private static bool IsSafePureReturnExpr(
+    private static bool IsSafePureExpr(
         Expression expr, GotoStatement g, LabelStatement label,
-        BlockStatement root, HashSet<string> parameters)
+        BlockStatement root, HashSet<string> parameters, bool allowUnshadowedFields)
     {
-        // Only allow pure expressions without calls, member accesses that might throw,
-        // or assignments; allow locals/params only when provably in scope and unshadowed.
         var gBlocks = EnclosingBlocks(g, root);
         var lBlocks = EnclosingBlocks(label, root);
         var commonBlocks = new HashSet<BlockStatement>(gBlocks);
@@ -326,7 +365,6 @@ internal static class SimplifyGotos
         bool IdentOk(string? name)
         {
             if (string.IsNullOrEmpty(name)) return false;
-            // Reject any name declared in a block unique to goto (shadowing) or unique to label (out of scope).
             foreach (BlockStatement b in gBlocks)
                 if (!commonBlocks.Contains(b) && BlockDeclares(b, name))
                     return false;
@@ -337,7 +375,9 @@ internal static class SimplifyGotos
             foreach (BlockStatement b in commonBlocks)
                 if (BlockDeclares(b, name))
                     return true;
-            return false;
+            // Allow unshadowed fields/static fields for return expressions when neither side
+            // declares a local with that name anywhere in the enclosing blocks.
+            return allowUnshadowedFields;
         }
 
         bool Check(Expression? e) => e switch
@@ -349,9 +389,118 @@ internal static class SimplifyGotos
             UnaryOperatorExpression u when u.Operator is UnaryOperatorType.Minus or UnaryOperatorType.Plus or UnaryOperatorType.Not or UnaryOperatorType.BitNot => Check(u.Expression),
             BinaryOperatorExpression b => Check(b.Left) && Check(b.Right),
             ConditionalExpression c => Check(c.Condition) && Check(c.TrueExpression) && Check(c.FalseExpression),
+            AssignmentExpression a when a.Operator == AssignmentOperatorType.Assign =>
+                a.Left is IdentifierExpression lhs && IdentOk(lhs.Identifier) && Check(a.Right),
             _ => false,
         };
         return Check(expr);
+    }
+
+    private static int InvertForwardSkips(BlockStatement root)
+    {
+        int changed = 0;
+        foreach (BlockStatement block in DescendantsAndSelfBlocks(root))
+        {
+            if (NestingDepth(block, root) >= MaxInvertNestingDepth) continue;
+            var stmts = block.Statements.ToList();
+            for (int i = 0; i + 2 < stmts.Count; i++)
+            {
+                if (stmts[i] is not IfElseStatement ifStmt) continue;
+                if (ifStmt.FalseStatement != null) continue;
+                GotoStatement? skipGoto = ifStmt.TrueStatement switch
+                {
+                    GotoStatement g => g,
+                    BlockStatement { Statements.Count: 1 } b when b.Statements.First() is GotoStatement g => g,
+                    _ => null,
+                };
+                if (skipGoto?.Label is not { } targetName) continue;
+
+                // Find the matching LabelStatement later in the same block.
+                int labelIdx = -1;
+                for (int j = i + 2; j < stmts.Count; j++)
+                {
+                    if (stmts[j] is LabelStatement lbl && string.Equals(lbl.Label, targetName, StringComparison.Ordinal))
+                    {
+                        labelIdx = j;
+                        break;
+                    }
+                    // Stop if an inner label could be jumped to from outside the skipped span.
+                    if (stmts[j] is LabelStatement || stmts[j].Descendants.OfType<LabelStatement>().Any())
+                        break;
+                }
+                if (labelIdx < 0) continue;
+
+                // Do not shrink the scope of any local/pattern variable declared in [i+1 .. labelIdx-1] if referenced after labelIdx.
+                var declared = new HashSet<string>(StringComparer.Ordinal);
+                for (int k = i + 1; k < labelIdx; k++)
+                {
+                    if (stmts[k] is VariableDeclarationStatement decl)
+                        foreach (VariableInitializer v in decl.Variables)
+                            if (!string.IsNullOrEmpty(v.Name)) declared.Add(v.Name);
+                    foreach (SingleVariableDesignation svd in stmts[k].Descendants.OfType<SingleVariableDesignation>())
+                        if (!string.IsNullOrEmpty(svd.Identifier)) declared.Add(svd.Identifier);
+                }
+                if (declared.Count != 0)
+                {
+                    bool usedAfter = false;
+                    for (int k = labelIdx + 1; k < stmts.Count && !usedAfter; k++)
+                    {
+                        foreach (IdentifierExpression id in stmts[k].Descendants.OfType<IdentifierExpression>())
+                        {
+                            if (id.Identifier != null && declared.Contains(id.Identifier))
+                            {
+                                usedAfter = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (usedAfter) continue;
+                }
+
+                // Invert the guard and wrap [i+1 .. labelIdx-1] inside its body.
+                var newBody = new BlockStatement();
+                for (int k = i + 1; k < labelIdx; k++)
+                {
+                    stmts[k].Remove();
+                    newBody.Statements.Add(stmts[k]);
+                }
+                ifStmt.Condition = NegateCondition(ifStmt.Condition.Clone());
+                ifStmt.TrueStatement = newBody;
+                changed++;
+                break; // Structure changed; next fixed-point round continues cleanly.
+            }
+        }
+        return changed;
+    }
+
+    private static IEnumerable<BlockStatement> DescendantsAndSelfBlocks(BlockStatement root)
+    {
+        yield return root;
+        foreach (BlockStatement b in DescendantsInCallable<BlockStatement>(root))
+            yield return b;
+    }
+
+    private static int NestingDepth(BlockStatement block, BlockStatement root)
+    {
+        int depth = 0;
+        for (AstNode? cur = block.Parent; cur != null && !ReferenceEquals(cur, root); cur = cur.Parent)
+            if (cur is IfElseStatement or WhileStatement or DoWhileStatement or ForStatement or ForeachStatement or SwitchStatement)
+                depth++;
+        return depth;
+    }
+
+    private static Expression NegateCondition(Expression condition)
+    {
+        while (condition is ParenthesizedExpression paren && paren.Expression != null)
+            condition = paren.Expression;
+
+        if (condition is UnaryOperatorExpression { Operator: UnaryOperatorType.Not, Expression: { } inner })
+        {
+            while (inner is ParenthesizedExpression p2 && p2.Expression != null)
+                inner = p2.Expression;
+            return inner.Clone();
+        }
+        return new UnaryOperatorExpression(UnaryOperatorType.Not, new ParenthesizedExpression(condition.Clone()));
     }
 
     private static List<BlockStatement> EnclosingBlocks(AstNode node, BlockStatement root)

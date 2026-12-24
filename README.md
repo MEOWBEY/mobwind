@@ -28,7 +28,7 @@ Measured on a production Unity 6000.3.22f1 Android ARM64 IL2CPP build (141 assem
 ### C# 9 Export & Compile-Readiness
 
 - **1,470** exported `.cs` files (`--csharp 9 --sanitize-names`) with self-contained `__Rewind.cs` / `__RewindPrecision.cs` helpers.
-- **`0`** `NotImplementedException` placeholders, **`0`** brace mismatches, **`0`** `TODO` markers; `SimplifyGotos` cuts redundant `goto`s by **`45%`** (`35,272 → 19,348`).
+- **`0`** `NotImplementedException` placeholders, **`0`** brace mismatches, **`0`** `TODO` markers; `SimplifyGotos` cuts redundant `goto`s by **`48%`** (`35,272 → 18,443`) and leaves **`90`** more files completely `goto`-free.
 - Offline two-pass Roslyn compile check (`scripts/build-compile-check.py`): **`1,469 / 1,470` (`99.93%`)** free of decompiler-induced syntax/semantic errors in the primary game assembly and **`0`** syntax errors across both the framework (`1,143` files) and `Newtonsoft.Json` (`273` files) (excluding IL2CPP-stripped Unity `[CreateAssetMenu]` setters and stripped C# 8+ default interface methods).
 
 ---
@@ -42,7 +42,7 @@ Measured on a production Unity 6000.3.22f1 Android ARM64 IL2CPP build (141 assem
 - **ARM64 Lifting & Math:** `VecKind.Rev32`, narrowed/pre-shifted Granlund-Montgomery `ConstantDivisions`, and O(log N) lock-free prefix-max-end `FunctionTable` overlap queries (`NativeImage.cs`).
 - **C# 9 Exporter Polish:**
   - `FlattenNestedGuards` flattens deeply nested IL2CPP bounds-check pyramids into linear early-throw guards (prevents Roslyn `CS8078`).
-  - `SimplifyGotos` removes redundant `goto` chains, fallthrough jumps, dead labels, empty `else { }` blocks, and safe terminator jumps (`return`/`throw new T()`/`break`/`continue`) within matching EH, loop, and variable scopes.
+  - `SimplifyGotos` removes redundant `goto` chains, fallthrough jumps, dead labels, empty `else { }` blocks, inverts simple forward-skip guards (`if (c) { goto L; } body; L:`), and inlines safe 1- and 2-statement terminators within matching EH, loop, and variable scopes.
   - `CSharp9Fixes` rewrites tuple-syntax object initializers (`new (T1, T2) { ... }`) to `global::System.ValueTuple<...>` and normalizes nullable type targets inside `__ldftn(...)` diagnostics.
   - `RefLocals` initializes multi-branch `ref` locals, rewrites invalid `(T)(ref x)` casts via `Unsafe.AsPointer` (`CS1525`), and strips stale default arguments before required parameters on compiler-generated local functions (`CS1737`).
   - `BodyEmitter.ReceiverCompanions` isolates synthetic helpers referencing private/protected nested types into a `NestedPrivate` holder (`CS0050` / `CS0051`).
