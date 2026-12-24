@@ -138,8 +138,8 @@ public sealed partial class HirBuilder
             dispatch.In.Length == 0 || ci.Slots.Count != dispatch.In.Length ||
             ci.Slots.Count(s => s.Kind == ArgSlotKind.Target) != 1 ||
             ci.Slots[0].Kind != ArgSlotKind.Target ||
-            _p.Klass.InterfaceOffsets != 0xB0 || _p.Klass.InterfaceOffsetsCount != 0x12E ||
-            _p.Klass.VTable != 0x138 || _p.Klass.VTableEntrySize != 16)
+            _p.Klass.InterfaceOffsets <= 0 || _p.Klass.InterfaceOffsetsCount <= 0 ||
+            _p.Klass.VTable <= 0 || _p.Klass.VTableEntrySize != 16)
             return null;
 
         // Match invoker(code, methodInfo, receiver, argv, result).
