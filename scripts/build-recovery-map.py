@@ -37,14 +37,24 @@ CORE_NAME_HINTS = (
     "Grant", "Claim", "Buy", "Purchase", "Unlock", "Reward", "Commit",
     "Resolve", "Dispatch", "Handle", "Execute", "RunAsync", "Create",
 )
-LOW_IMPACT_NAME_HINTS = (
-    "Fx", "Vfx", "Sfx", "Audio", "Sound", "Music", "Anim", "Animator", "Tween",
-    "Shake", "Flash", "Glow", "Pulse", "Burst", "Bounce", "Pop", "Spark",
-    "Particle", "Trail", "Silhouette", "Emote", "Bubble", "Toast", "Banner",
-    "Juice", "Feel", "Coach", "Hint", "Tooltip", "Art", "Pose", "Dress",
-    "Theme", "Mood", "Color", "Tint", "Icon", "Sprite", "Shader", "Pass",
-    "Debug", "Log", "Telemetry", "Analytics", "Track", "Showcase", "Tour",
-)
+LOW_IMPACT_WORDS = {
+    "fx", "vfx", "sfx", "audio", "sound", "music", "anim", "animator", "tween",
+    "shake", "flash", "glow", "pulse", "burst", "bounce", "spark", "particle",
+    "trail", "silhouette", "emote", "bubble", "toast", "banner", "juice", "feel",
+    "coach", "tooltip", "art", "pose", "dress", "theme", "mood", "color", "tint",
+    "icon", "sprite", "shader", "debug", "telemetry", "analytics", "showcase", "tour",
+}
+COMMON_GENERIC_NAMES = {
+    "Dispose", "Load", "Save", "Step", "Bind", "Open", "Close", "Reset",
+    "Write", "Read", "Clear", "Refresh", "Follow", "Update", "Start", "Stop",
+    "Run", "Show", "Hide", "Play", "Build", "Init", "Apply", "Check", "MoveNext",
+    "SetStateMachine", "ToString", "Equals", "GetHashCode",
+}
+WORD_SPLIT_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\d|\W|$)|[A-Z]?[a-z]+|\d+")
+
+
+def has_low_impact_word(text: str) -> bool:
+    return any(w.lower() in LOW_IMPACT_WORDS for w in WORD_SPLIT_RE.findall(text))
 CATEGORY_BASE_WEIGHT = {
     "aggregate_scalar_operand": 42,
     "unidentified_native": 28,
@@ -227,7 +237,7 @@ def score_method(m: dict, shared_count: dict[str, int], cs_info: dict | None) ->
         reasons.append(f"calls shared native target ({max_shared} callers)")
 
     # 4. Lifecycle / core data-integrity naming heuristics (generic across Unity/C#).
-    is_low_impact_name = any(h.lower() in tpart.lower() or h.lower() in mpart.lower() for h in LOW_IMPACT_NAME_HINTS)
+    is_low_impact_name = has_low_impact_word(tpart) or has_low_impact_word(mpart)
     is_lifecycle = mpart in LIFECYCLE_METHODS or any(mpart.startswith(p) for p in ("Awake", "Start", "Init", "Install", "Migrate"))
     is_core = any(h.lower() in mpart.lower() for h in CORE_NAME_HINTS)
 
@@ -255,7 +265,7 @@ def score_method(m: dict, shared_count: dict[str, int], cs_info: dict | None) ->
     fan_in = None
     source_file = None
     if cs_info is not None:
-        if mpart and not mpart.startswith(("get_", "set_", ".")):
+        if mpart and not mpart.startswith(("get_", "set_", ".")) and mpart not in COMMON_GENERIC_NAMES:
             fan_in = cs_info["call_counts"].get(mpart, 0)
             if fan_in >= 20:
                 score += 12
