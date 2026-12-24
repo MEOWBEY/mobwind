@@ -70,6 +70,14 @@ public sealed partial class Normalizer
                 branch.In[0] is not { Op: Op.CmpNe, In.Length: 2 } cmp) continue;
             Node? end = cmp.In[0] == next && cmp.In[1].IsConst ? cmp.In[1] : cmp.In[1] == next && cmp.In[0].IsConst ? cmp.In[0] : null;
             if (end is { Type: VT.I64 } && end.Imm is > 0 and <= MaxTableEntries) return end.Imm - 1;
+            // Also match pre-increment loop exits comparing index (or Trunc(index)) against the final valid index.
+            static bool MatchesIndex(Node candidate, Node phi) =>
+                ReferenceEquals(candidate, phi) ||
+                candidate is { Op: Op.Trunc, Type: VT.I32, In.Length: 1 } && ReferenceEquals(candidate.In[0], phi);
+            Node? lastConst = MatchesIndex(cmp.In[0], index) && cmp.In[1].IsConst ? cmp.In[1]
+                : MatchesIndex(cmp.In[1], index) && cmp.In[0].IsConst ? cmp.In[0] : null;
+            if (lastConst is { Type: VT.I32 or VT.I64 } && lastConst.Imm is >= 0 and < MaxTableEntries)
+                return lastConst.Imm;
         }
         return null;
     }

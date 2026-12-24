@@ -2242,7 +2242,8 @@ public sealed partial class HirBuilder
                     return bytes;
                 if (a.Offset is < int.MinValue or > int.MaxValue) return new PUnknown("reference field offset exceeds layout range");
                 bool isStruct = r.Type.Definition is { IsValueType: true, IsEnum: false } && r.Type is not PrimitiveSig;
-                if (a.Offset == 0 && (!isStruct || size < 0 || size == refSize)) return new PLocation(r.Location, r.Type);
+                if (a.Offset == 0 && (!isStruct || size < 0 || size == refSize))
+                    return PeelHeaderLoadRefField(new PLocation(r.Location, r.Type), size, memoryOperation);
                 if (isStruct) return FieldPlace(r.Location, r.Type, (int)a.Offset, size);
                 return new PUnknown($"offset 0x{a.Offset:X} into a {r.Type.DisplayName}");
             }
@@ -2335,11 +2336,43 @@ public sealed partial class HirBuilder
                             a with { Offset = offset - enclosing }, size) is { } element) return element;
                     return new PUnknown("indexed stack access");
                 }
-                return FramePlace((int)offset, size);
+                return PeelHeaderLoadRefField(FramePlace((int)offset, size), size, memoryOperation);
             }
             default:
                 return new PUnknown("unsupported base");
         }
+    }
+
+    // Loading a pointer-sized single-field struct (e.g. a value-type closure holding System.Random)
+    // directly into a klass/vtable header load reads that offset-0 reference field, never the struct itself.
+    private Place PeelHeaderLoadRefField(Place place, int size, Node? memoryOperation)
+    {
+        if (place is not PLocation loc || size != _ptr ||
+            loc.Type.Definition is not { IsValueType: true, IsEnum: false } || loc.Type is PrimitiveSig ||
+            _p.Layouts.SizeOf(loc.Type) is not { Known: true, Size: var structSize } || structSize != _ptr ||
+            memoryOperation is not { Op: Op.Load, Type: VT.I64 } loadOp ||
+            _p.Layouts.FieldAt(loc.Type, 0) is not { Offset: 0, Size: var fSize, Type: var fType } ||
+            fSize != _ptr || !IsReference(fType))
+            return place;
+        bool feedsHeaderLoad = false;
+        var seen = new HashSet<Node> { loadOp };
+        var work = new Queue<Node>();
+        work.Enqueue(loadOp);
+        while (work.Count > 0 && !feedsHeaderLoad && seen.Count <= 32)
+        {
+            Node cur = work.Dequeue();
+            if (!_uses.TryGetValue(cur, out List<Node>? curUsers)) continue;
+            foreach (Node u in curUsers)
+            {
+                if (u.Dead) continue;
+                if (u.Op == Op.Load && u.Type == VT.I64 && u.In.Length == 1 && ReferenceEquals(u.In[0], cur))
+                { feedsHeaderLoad = true; break; }
+                if (u.Op == Op.Phi && seen.Add(u)) work.Enqueue(u);
+            }
+        }
+        if (!feedsHeaderLoad) return place;
+        return FieldPlace(loc.Location, loc.Type, 0, size) is PLocation refField && refField.Type.Key == fType.Key
+            ? refField : place;
     }
 
     /// <summary>
