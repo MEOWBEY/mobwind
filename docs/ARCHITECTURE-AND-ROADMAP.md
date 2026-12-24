@@ -70,7 +70,18 @@ Completed and verified across all three assemblies (0 warnings, 0 regressions, 9
 | **`Newtonsoft.Json`** | `3,585 / 3,735` (`95.98%`) | **`3,585 / 3,735` (`95.98%`)** | `0` | **0** | **`58.7 s`** (`-4.4%`) |
 
 ### Next Up (Not Started Yet)
-1. **Dead-finally-edge pruning** (`DeadFinallyBranches.cs` — small-constant `Phi` narrowing before `StackSplitting`).
-2. **Global cross-function type & contract inference** (interprocedural fixed-point propagation for `load: address without a typed base` and `Frame value used as data`).
-3. **Remaining Roslyn exporter fixes** (`8` `CS1525: (byte)(ref reference)`, `1` `CS8078` in `Quips.cs`, `1` `CS0535`, `1` `CS1737`), plus `SourceFloatBoundaries.Dispose()` Windows handle retry.
-4. **`A64Lifter.KeptPads` cheap pre-check** (~17% speedup on `Newtonsoft.Json`) and multi-register composite struct packing (`PostBudget` / boxed `Nullable<int>`).
+1. **Global cross-function type & contract inference** (interprocedural fixed-point propagation for `load: address without a typed base` and `Frame value used as data`).
+2. **Remaining Roslyn exporter fixes** (`1` `CS8078` in `Quips.cs`, `1` `CS0535`, `1` `CS1737`).
+3. **Multi-register composite struct packing** (`PostBudget` / boxed `Nullable<int>`).
+
+## 6. W11 Checkpoint (`feat/global-inference-and-compile-loop`)
+
+Completed and verified (`0` warnings, `0` regressions on `Newtonsoft.Json` and `TrueLoop.Framework`, `9/9` core smoke tests passing):
+
+- **`DeadFinallyBranches.cs`** (`src/Rewind.Analysis/Passes/DeadFinallyBranches.cs`, wired after `StackPromotion`, post-`StackSplitting` `StackPromotion`, and loop exit in `MethodPipeline.cs`): small-constant `Phi` narrowing along single-predecessor arms.
+  - Verified **3/3** pure `TrueLoop.Game` targets drop to **0 gaps**: `AdContinueLog::UnderCap`, `AdContinueLog::UnderDailyCap`, `SmashFirebaseProjection::TryProject`.
+  - **`Newtonsoft.Json`**: `3,585 → 3,587 / 3,735` (**`96.04%`**, **`+2`**, `0` regressions, `57.2 s` vs `58.7 s`; `Frame value used as data`: `55 → 54`, pure `6 → 5`).
+  - **`TrueLoop.Framework`**: `10,926 → 10,927 / 11,222` (**`97.37%`**, **`+1`**, `0` regressions, `137.7 s` vs `138.5 s`; `Frame value used as data`: `112 → 109`, `load: indexed stack access`: `37 → 25`, `Memcpy`: `49 → 47`).
+- **`RefLocals.cs`** (`CS1525` fix): unwraps `ParenthesizedExpression` and rewrites invalid `(T)(ref x)` casts to `(T)((global::System.UIntPtr)global::System.Runtime.CompilerServices.Unsafe.AsPointer(ref x))` — verified on `RefillArrival` and `ChaosPassSeasonEndStep`.
+- **`SourceFloatBoundaries.Dispose()`**: guards Windows temp-DLL deletion against brief ILSpy reader handles (`IOException` / `UnauthorizedAccessException`).
+- **Note on `A64Lifter.KeptPads`**: skipped a speculative pre-check after confirming its extra wall time comes from recovering multi-pad methods cleanly rather than failing early.

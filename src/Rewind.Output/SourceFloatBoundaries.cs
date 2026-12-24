@@ -130,7 +130,18 @@ internal sealed class SourceFloatBoundaries : IDisposable
     public void Dispose()
     {
         if (_tempDirectory == null) return;
-        Directory.Delete(_tempDirectory, recursive: true);
+        string dir = _tempDirectory;
         _tempDirectory = null;
+        try
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+        catch (IOException)
+        {
+            // On Windows, ILSpy's PE reader can hold a brief handle after export completes.
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
     }
 }

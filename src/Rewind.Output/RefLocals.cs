@@ -37,6 +37,30 @@ internal static class RefLocals
                 given++;
             }
         }
+        // ILSpy can emit invalid C# syntax like "(byte)(ref reference)" when IL converts a
+        // merged managed pointer / bool flag with conv.u1. Rewrite it using Unsafe.AsPointer,
+        // which preserves the exact pointer-to-integer conversion in valid unsafe C#.
+        foreach (CastExpression cast in tree.Descendants.OfType<CastExpression>().ToList())
+        {
+            Expression inner = cast.Expression;
+            while (inner is ParenthesizedExpression paren) inner = paren.Expression;
+            if (inner is not DirectionExpression { FieldDirection: FieldDirection.Ref } direction) continue;
+            if (cast.Type is not PrimitiveType) continue;
+            var systemType = new MemberType { Target = new SimpleType("global"), MemberName = "System", IsDoubleColon = true };
+            var unsafeType = new MemberType(
+                new MemberType(
+                    new MemberType(systemType.Clone(), "Runtime"),
+                    "CompilerServices"),
+                "Unsafe");
+            var asRef = new InvocationExpression(
+                new MemberReferenceExpression(new TypeReferenceExpression(unsafeType), "AsPointer"),
+                new DirectionExpression(FieldDirection.Ref, direction.Expression.Clone()));
+            var toUIntPtr = new CastExpression(
+                new MemberType(systemType, "UIntPtr"),
+                asRef);
+            cast.ReplaceWith(new CastExpression(cast.Type.Clone(), new ParenthesizedExpression(toUIntPtr)));
+            given++;
+        }
         return given;
     }
 }

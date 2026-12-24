@@ -456,6 +456,11 @@ public sealed partial class MethodPipeline
             _normalizer.Cleanup(fn);
         }
         CheckShape(fn, "stack promotion");
+        if (DeadFinallyBranches.Run(fn))
+        {
+            DeadCode.Run(fn);
+            _normalizer.Cleanup(fn);
+        }
         if (LoopValues.Run(fn, ArgumentBits)) _normalizer.Cleanup(fn);
         if (PointerInductions.Run(fn))
         {
@@ -1325,10 +1330,21 @@ public sealed partial class MethodPipeline
             _normalizer.Cleanup(fn);
             // A loop variable that was kept in the memory just separated is a merged value only now.
             if (!NoLoopValuesAgain && LoopValues.Run(fn, ArgumentBits)) _normalizer.Cleanup(fn);
+            if (DeadFinallyBranches.Run(fn))
+            {
+                DeadCode.Run(fn);
+                _normalizer.Cleanup(fn);
+            }
             (builder, result) = BuildRounds(lifted);
         }
         // Splitting can expose an exact call ABI or complete a bounded pointer carrier. Retry the
         // same proof feedback on this graph before asking the stack protector about its escapes.
+        if (DeadFinallyBranches.Run(fn))
+        {
+            DeadCode.Run(fn);
+            _normalizer.Cleanup(fn);
+            (builder, result) = BuildRounds(lifted);
+        }
         (builder, result) = RefinePrivateFrameProofs(lifted, builder, result);
         // Runtime-sized local buffers have no fixed SP offset. The final typed builder can prove
         // particular accesses stay below the fixed frame; retry only the native stack protector with
