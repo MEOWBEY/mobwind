@@ -105,6 +105,10 @@ public sealed partial class A64Lifter : IMachineLifter
         _outlineReturns.Clear();
         _nativeCallBlock = null;
         _landings.Clear();
+        _padStates.Clear();
+        _keptPadRegions.Clear();
+        _entryDispatches.Clear();
+        _entryStores.Clear();
         _landingConstants.Clear();
         _landingProofRejections.Clear();
         _decided.Clear();
@@ -202,6 +206,8 @@ public sealed partial class A64Lifter : IMachineLifter
             if (rawOf.TryGetValue(block, out A64Block? raw)) LiftBlock(block, raw);
             else if (_gates.TryGetValue(block, out int region)) LiftGate(block, region);
             else if (_landings.TryGetValue(block, out var landing)) LiftLanding(block, landing);
+            else if (_entryStores.TryGetValue(block, out var entryStore)) LiftEntryStore(block, entryStore);
+            else if (_entryDispatches.TryGetValue(block, out int dispatchRegion)) LiftEntryDispatch(block, dispatchRegion);
             else
             {
                 _b.CurrentAddr = start;
@@ -898,6 +904,7 @@ public sealed partial class A64Lifter : IMachineLifter
             bool last = k == count - 1;
             try
             {
+                StorePadState(ins.Address);
                 if (last && LiftTerminator(ins, raw, block)) return;
                 if (raw.SwitchIndexLoad == ins.Address)
                     _switchIndexes[block] = Extended(ins.Rm, ins.Extend, 0, VT.I64);
@@ -984,6 +991,9 @@ public sealed partial class A64Lifter : IMachineLifter
                 return true;
             }
             case BlockEnd.TailCall:
+                if (LiftTailEndCatch(ins)) return true;
+                EmitCall(ins, tail: true, noReturn: false);
+                return true;
             case BlockEnd.IndirectTailCall:
                 EmitCall(ins, tail: true, noReturn: false);
                 return true;

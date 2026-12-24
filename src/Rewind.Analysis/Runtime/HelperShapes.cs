@@ -69,6 +69,8 @@ public static partial class HelperShapes
                 found.Add($"{arrayStores} checked object-array stores");
             if (AddArm64MultiArrayAccessors(model, context, helpers) is > 0 and var rectangular)
                 found.Add($"{rectangular} rank-two array getters");
+            if (AddArm64NativeUnwind(model, context, helpers) is > 0 and var unwinds)
+                found.Add($"{unwinds} LLVM _Unwind_Resume entries");
             return found.Count == 0 ? null : "shapes:   found by their code: " + string.Join("; ", found);
         }
         if (!NoWidened && AddWidenedTargets(model, context, code, helpers) is > 0 and var widened)
@@ -260,10 +262,12 @@ public static partial class HelperShapes
         int added = 0;
         bool Throws(ulong at) => helpers.At(at) is
             { Kind: HelperKind.ThrowIndexOutOfRange, NoReturn: true, ReturnsValue: false };
+        bool Barrier(ulong at) => helpers.At(at) is
+            { Kind: HelperKind.WriteBarrier, NoReturn: false, ReturnsValue: false, BufferFirst: false, IntArgs: 1 or 2 };
         foreach (ulong start in context.FunctionStarts)
         {
             if (context.IsManaged(start) || helpers.At(start) != null) continue;
-            if (Arm64ArrayAccessShape.Match(Arm64Function(model, context, start), start, Throws) is not { } info) continue;
+            if (Arm64ArrayAccessShape.Match(Arm64Function(model, context, start), start, Throws, Barrier) is not { } info) continue;
             helpers.Add(start, info);
             added++;
         }

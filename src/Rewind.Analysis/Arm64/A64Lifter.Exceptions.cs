@@ -289,27 +289,41 @@ public sealed partial class A64Lifter
                         restoredConstants[t].Add(r, value);
         }
 
-        // The other pads of a region: their own code is dropped (the region is entered through its main pad), and
-        // what they set before joining it is lost - unless the main pad sets it alike.
+        // The other pads of a region: equivalent ones are dropped into the main pad; pads with genuinely
+        // different setups are kept and entered through a per-call pad-state switch at the region landing.
         var dropped = new HashSet<Block>();
         var padLost = new SortedSet<int>[count];
+        var keptPads = new Dictionary<int, List<int>>();
+        var keptPadFailure = new Dictionary<int, string>();
+        var mergedPads = new HashSet<int>();
         for (int t = 0; t < count; t++)
         {
             padLost[t] = [];
             HashSet<Block> main = reach[primary[t]];
             var others = Enumerable.Range(0, pads.Count).Where(i => regionOfPad[i] == t && i != primary[t]).ToList();
+            if (others.Count == 0) continue;
             var regionReach = new HashSet<Block>(main);
             foreach (int other in others) regionReach.UnionWith(reach[other]);
-            if (others.Count != 0 && others.All(other => EquivalentLandingPads(blockAt[pads[primary[t]]], blockAt[pads[other]],
-                    padSelector[primary[t]], padSelector[other], regionReach, main, reach[other], rawOf, EndsCatch, table)))
+            var candidateDropped = new HashSet<Block>();
+            var remaining = new List<int>();
+            foreach (int other in others)
             {
-                foreach (int other in others)
+                if (EquivalentLandingPads(blockAt[pads[primary[t]]], blockAt[pads[other]],
+                        padSelector[primary[t]], padSelector[other], regionReach, main, reach[other], rawOf, EndsCatch, table))
+                {
+                    mergedPads.Add(other);
                     foreach (Block b in reach[other])
-                        if (!main.Contains(b)) dropped.Add(b);
+                        if (!main.Contains(b)) candidateDropped.Add(b);
+                }
+                else remaining.Add(other);
+            }
+            if (remaining.Count == 0)
+            {
+                dropped.UnionWith(candidateDropped);
                 continue;
             }
             var mainOwn = new HashSet<Block>(main);
-            foreach (int other in others) mainOwn.ExceptWith(reach[other]);
+            foreach (int other in remaining) mainOwn.ExceptWith(reach[other]);
             // Compare complete prefix values before declaring that an
             // intermediate ADRP differs from the primary prefix's final LDR.
             var sameSetup = new Dictionary<(int Pad, int Variable), bool>();
@@ -351,22 +365,49 @@ public sealed partial class A64Lifter
                 foreach (A64Instruction ins in rawOf[b].Instructions)
                     foreach (int v in WrittenVariables(ins))
                         mainWrites[v] = ins.Word;
-            foreach (int other in others)
+            foreach (int other in remaining)
+            {
+                string? mismatch = null;
+                var localLost = new List<int>();
                 foreach (Block b in reach[other])
                 {
                     if (main.Contains(b)) continue;
-                    dropped.Add(b);
                     foreach (A64Instruction ins in rawOf[b].Instructions)
                         foreach (int v in ins.IsCall ? [] : WrittenVariables(ins))
                         {
                             if (mainWrites.TryGetValue(v, out uint word))
                             {
-                                if (word != ins.Word && !SameSetup(other, v)) return Fail($"the landing pads of one try region set up registers differently (register {v}; primary pad 0x{pads[primary[t]]:X}; other pad 0x{pads[other]:X}, instruction 0x{ins.Address:X})");
+                                if (word != ins.Word && !SameSetup(other, v))
+                                {
+                                    mismatch = $"the landing pads of one try region set up registers differently (register {v}; primary pad 0x{pads[primary[t]]:X}; other pad 0x{pads[other]:X}, instruction 0x{ins.Address:X})";
+                                    break;
+                                }
                                 continue;
                             }
-                            padLost[t].Add(v);
+                            localLost.Add(v);
                         }
+                    if (mismatch != null) break;
                 }
+                if (mismatch != null)
+                {
+                    if (NoPadStates) return Fail(mismatch);
+                    if (!keptPads.TryGetValue(t, out List<int>? kept)) keptPads[t] = kept = [primary[t]];
+                    kept.Add(other);
+                    keptPadFailure.TryAdd(t, mismatch);
+                    continue;
+                }
+                padLost[t].UnionWith(localLost);
+                mergedPads.Add(other);
+                foreach (Block b in reach[other])
+                    if (!main.Contains(b)) candidateDropped.Add(b);
+            }
+            // A block reached by a kept pad must stay live even if an equivalent sibling pad also reached it.
+            var keptReach = new HashSet<Block>();
+            if (keptPads.TryGetValue(t, out List<int>? keptInRegion))
+                foreach (int k in keptInRegion)
+                    keptReach.UnionWith(reach[k]);
+            foreach (Block b in candidateDropped)
+                if (!keptReach.Contains(b)) dropped.Add(b);
         }
 
         // Code reached neither from the entry nor from a landing pad - the ways the settled tests leave - is gone.
@@ -374,6 +415,9 @@ public sealed partial class A64Lifter
         var walk = new Stack<Block>();
         walk.Push(_fn.Blocks[0]);
         for (int t = 0; t < count; t++) walk.Push(blockAt[pads[primary[t]]]);
+        foreach (List<int> kept in keptPads.Values)
+            foreach (int pad in kept)
+                walk.Push(blockAt[pads[pad]]);
         while (walk.Count > 0)
         {
             Block b = walk.Pop();
@@ -398,6 +442,9 @@ public sealed partial class A64Lifter
             Block pad = blockAt[pads[primary[t]]];
             var work = new Stack<Block>();
             work.Push(pad);
+            if (keptPads.TryGetValue(t, out List<int>? keptHere))
+                foreach (int k in keptHere)
+                    work.Push(blockAt[pads[k]]);
             while (work.Count > 0)
             {
                 Block b = work.Pop();
@@ -585,14 +632,42 @@ public sealed partial class A64Lifter
             while (surrounds.TryGetValue(region, out int outer)) { region = outer; depth++; }
             return depth;
         }
-        foreach (var (t, entry, body) in found.OrderByDescending(f => f.Body.Count).ThenBy(f => ProtectionDepth(f.Region)))
+        foreach (var (t, entry0, body0) in found.OrderByDescending(f => f.Body.Count).ThenBy(f => ProtectionDepth(f.Region)))
         {
+            Block entry = entry0;
+            HashSet<Block> body = body0;
             int outer = entry.Scope;
+            ResolveMultiEntryRegion(t, ref entry, ref body, outer, requiredCalls[t], requiredCalls,
+                callRegions, handlerOf, dropped, found, made);
             if (body.Any(b => b.Scope != outer)) return Fail("try regions overlap");
             // A handler of a try statement nested in this one runs inside it too: where it continues (the
             // shared code of a finally, say) is no way in from outside. (Funclets elsewhere; here pads are inline.)
             bool NestedHandler(Block p) => !NoNestedHandlerEntries && handlerOf.TryGetValue(p, out int u) && u != t &&
                                            found.Any(f => f.Region == u && f.Body.IsSubsetOf(body));
+            // A call-free continuation shim reached exclusively from nested handlers (e.g. "mov w8, wzr; b join"
+            // after an inner finally's __cxa_end_catch) runs inside this enclosing region, not outside it.
+            if (!NoNestedHandlerEntries)
+            {
+                var shimQueue = new Queue<Block>(body);
+                while (shimQueue.Count > 0)
+                {
+                    Block b = shimQueue.Dequeue();
+                    foreach (Block p in b.Preds)
+                    {
+                        if (body.Contains(p) || dropped.Contains(p) || handlerOf.ContainsKey(p) || p.Scope != outer ||
+                            p.Preds.Count == 0 || !rawOf.TryGetValue(p, out A64Block? pRaw) ||
+                            pRaw.Instructions.Any(i => i.IsCall && !IsUnwindCall(i)))
+                            continue;
+                        if (p.Preds.All(pred => dropped.Contains(pred) || NestedHandler(pred)) &&
+                            p.Preds.Any(NestedHandler) &&
+                            p.Succs.All(s => dropped.Contains(s) || body.Contains(s)))
+                        {
+                            body.Add(p);
+                            shimQueue.Enqueue(p);
+                        }
+                    }
+                }
+            }
             foreach (Block b in body)
                 foreach (Block p in b.Preds)
                 {
@@ -602,7 +677,7 @@ public sealed partial class A64Lifter
                     if (body.Contains(p) || dropped.Contains(p)) continue;
                     if (!ReferenceEquals(b, entry) && NestedHandler(p)) continue;
                     if (!ReferenceEquals(b, entry))
-                        return Fail("try region entered in several places" + (Environment.GetEnvironmentVariable("REWIND_EH_DEBUG") != null ? $" (0x{b.Start:X} from 0x{p.Start:X}, entry 0x{entry.Start:X}, pred is {(handlerOf.ContainsKey(p) ? "a handler block" : continuations[t].Contains(p) ? "a continuation" : ownSet.Contains(p) ? "own code" : "other")})" : ""));
+                        return Fail("try region entered in several places" + (Environment.GetEnvironmentVariable("REWIND_EH_DEBUG") != null ? $" (0x{b.Start:X} from 0x{p.Start:X}, entry 0x{entry.Start:X}, pred is {(handlerOf.ContainsKey(p) ? "a handler block" : continuations[t].Contains(p) ? "a continuation" : ownSet.Contains(p) ? "own code" : "other")}, pScope={p.Scope}, outer={outer}, pPreds=[{string.Join(",", p.Preds.Select(x => $"0x{x.Start:X}(h={(handlerOf.TryGetValue(x, out int hu) ? hu : -1)},d={dropped.Contains(x)},sub={handlerOf.TryGetValue(x, out int hu2) && found.Any(f => f.Region == hu2 && f.Body.IsSubsetOf(body))})"))}], pSuccs=[{string.Join(",", p.Succs.Select(x => $"0x{x.Start:X}(in={body.Contains(x)},d={dropped.Contains(x)})"))}], pCalls={rawOf.GetValueOrDefault(p)?.Instructions.Count(i => i.IsCall && !IsUnwindCall(i)) ?? -1})" : ""));
                 }
             foreach (Block b in body) b.Scope = 2 * t;
             _fn.TryRegions[t].Outer = outer;
@@ -638,17 +713,23 @@ public sealed partial class A64Lifter
             return Fail("try inside a catch clause could not be reconstructed");
         }
 
+        if (!RecordKeptPadStates(keptPads, pads, regionOfPad, table, parentBlocks, rawOf, handlerOf, made, mergedPads))
+            return Fail(keptPadFailure.Values.FirstOrDefault() ?? "the landing pads of one try region set up registers differently");
+
         foreach (var (t, entry, body) in made)
         {
-            if (made.Count(plan => ReferenceEquals(plan.Entry, entry)) == 1)
+            bool syntheticEntry = _entryDispatches.ContainsKey(entry);
+            if (!syntheticEntry && made.Count(plan => ReferenceEquals(plan.Entry, entry)) == 1)
                 KeepTryEntryPrefix(t, entry, entry.Preds.Where(p => !body.Contains(p)).ToList(), body, padLost[t], rawOf);
             // Callee-saved registers the protected code writes: the unwinder gives the handler their values as
             // they were at the call that raised the exception, which one path into the handler cannot say.
-            var prefix = EntryRegisterCopies(entry, body, rawOf);
+            var prefix = syntheticEntry ? [] : EntryRegisterCopies(entry, body, rawOf);
             var lost = new SortedSet<int>(padLost[t]);
             foreach (Block b in body)
+            {
+                if (!rawOf.TryGetValue(b, out A64Block? bodyRaw)) continue;
                 foreach (A64Instruction ins in ReferenceEquals(b, entry)
-                    ? rawOf[b].Instructions.Skip(prefix.Count) : rawOf[b].Instructions)
+                    ? bodyRaw.Instructions.Skip(prefix.Count) : bodyRaw.Instructions)
                 {
                     for (byte r = 19; r <= 29; r++)
                         if (A64Cfg.Writes(ins, r)) lost.Add(r);
@@ -659,6 +740,7 @@ public sealed partial class A64Lifter
                             if (v is >= 8 and < 16)
                                 for (int lane = 0; lane < 2; lane++) lost.Add(LaneVar(v, lane));
                 }
+            }
 
             var gate = new Block { Id = _fn.Blocks.Count, Start = entry.Start, End = entry.Start, Scope = _fn.TryRegions[t].Outer };
             _fn.Blocks.Add(gate);
@@ -683,10 +765,17 @@ public sealed partial class A64Lifter
             Block pad = blockAt[pads[primary[t]]];
             landing.Succs.Add(pad);
             pad.Preds.Add(landing);
+            if (keptPads.TryGetValue(t, out List<int>? keptOfRegion))
+                foreach (int k in keptOfRegion.Skip(1))
+                {
+                    Block keptPad = blockAt[pads[k]];
+                    landing.Succs.Add(keptPad);
+                    keptPad.Preds.Add(landing);
+                }
             _gates[gate] = t;
             if (prefix.Count != 0) _entryRegisterCopies.Add(gate, prefix);
             _landings[landing] = (t, selector[t], lost.ToList());
-            if (restoredConstants[t].Count != 0) _landingConstants.Add(landing, restoredConstants[t]);
+            if (!keptPads.ContainsKey(t) && restoredConstants[t].Count != 0) _landingConstants.Add(landing, restoredConstants[t]);
         }
         if (_image is ElfImage image)
             _fn.NativeExceptionFlow = NativeExceptionFlowProof.Create(_fn, image, table, outsideManagedFlow,
@@ -786,6 +875,8 @@ public sealed partial class A64Lifter
         _b.CurrentAddr = block.Start;
         if (_entryRegisterCopies.TryGetValue(block, out var copies))
             foreach (A64Instruction copy in copies) LiftInstruction(copy);
+        if (_keptPadRegions.Contains(region))
+            _b.Store(_b.Add(Var(VarSp), C(VT.I64, PadStateOffset(region))), C(VT.I32, 0));
         Node raised = _b.Raw(Op.Idiom, VT.I1);
         raised.Imm = (long)IdiomKind.TryEntry;
         raised.Aux = region;
@@ -811,6 +902,13 @@ public sealed partial class A64Lifter
             foreach (var (register, value) in constants) SetVar(register, C(VT.I64, value));
         // Restore the proven selector after alternate-prefix losses are applied.
         SetVar(1, C(VT.I64, landing.Selector));
+        if (block.Succs.Count > 1)
+        {
+            Node which = _b.Load(_b.Add(Var(VarSp), C(VT.I64, PadStateOffset(landing.Region))), VT.I32);
+            Node sw = _b.Raw(Op.Switch, VT.None, which);
+            sw.Aux = new List<Block>(block.Succs);
+            return;
+        }
         _b.Raw(Op.Jump, VT.None);
     }
 
@@ -851,6 +949,19 @@ public sealed partial class A64Lifter
             // The copy of the wrapper that "throw e" throws: memory of its own, like the frame slot MSVC uses.
             SetVar(0, _b.Add(Var(VarSp), C(VT.I64, -0x300000 - 0x1000L * region)));
         }
+        return true;
+    }
+
+    /// <summary>
+    /// A catch handler that ends with a tail-call "b __cxa_end_catch" after restoring the prologue.
+    /// Equivalent to "bl __cxa_end_catch; ret" inside the reconstructed catch handler.
+    /// </summary>
+    private bool LiftTailEndCatch(in A64Instruction i)
+    {
+        if (i.Op != A64Op.B || _endCatch == 0 || i.Target != _endCatch || (_block.Scope & 1) == 0 || _block.Scope < 0)
+            return false;
+        Clobber();
+        _b.Raw(Op.Return, VT.None, ReturnValues());
         return true;
     }
 

@@ -22,19 +22,23 @@ public sealed partial class HirBuilder
         TypeSig[] arguments = iface is GenericInstSig generic ? generic.Arguments : [];
         if (arguments.Length != method.DeclaringType.GenericParameters.Length) return false;
         MethodAbi abi = _p.Abi.For(method, arguments, []);
-        if (!abi.Known || abi.UsesFullySharedRuntime || abi.Return == ReturnKind.Buffer ||
-            abi.ReturnBuffer != null || abi.This is not { Position: 0 } ||
+        if (!abi.Known || abi.UsesFullySharedRuntime ||
+            (invoker.HasReturnBuffer
+                ? abi.Return != ReturnKind.Buffer || abi.ReturnBuffer is not { Position: 8 }
+                : abi.Return == ReturnKind.Buffer || abi.ReturnBuffer != null) ||
+            abi.This is not { Position: 0 } ||
             abi.Params.Count(parameter => parameter.Role == ParamRole.MethodInfo) != 1 ||
             abi.Params.Single(parameter => parameter.Role == ParamRole.MethodInfo).Position != invoker.IntegerArguments + 1)
             return false;
         var expected = new HashSet<ArgSlot>();
         for (int index = 0; index <= invoker.IntegerArguments + 1; index++)
             expected.Add(new(ArgSlotKind.IntReg, index));
+        if (invoker.HasReturnBuffer) expected.Add(new(ArgSlotKind.IntReg, 8));
         for (int index = 0; index < invoker.SingleArguments; index++)
             expected.Add(new(ArgSlotKind.FloatReg, index * 4));
         for (int index = 0; index < invoker.DoubleArguments; index++)
             expected.Add(new(ArgSlotKind.FloatReg, index * 8));
-        // Whole ABI equality excludes stack parameters, mismatched FP lanes, x8, and extra GP/HFA words.
+        // Whole ABI equality excludes stack parameters, mismatched FP lanes, unexpected x8, and extra GP/HFA words.
         if (!expected.SetEquals(ProgramAnalysis.SlotsFrom(abi, _fn.Regs).Slots!)) return false;
         if (invoker.Int32Mask != 0)
         {
@@ -48,6 +52,8 @@ public sealed partial class HirBuilder
         }
         for (int index = 0; index < invoker.IntegerArguments + 3; index++)
             if (info.Slots.Count(present => present == new ArgSlot(ArgSlotKind.IntReg, index)) != 1) return false;
+        if (invoker.HasReturnBuffer && info.Slots.Count(present => present == new ArgSlot(ArgSlotKind.IntReg, 8)) != 1)
+            return false;
         for (int index = 0; index < invoker.SingleArguments; index++)
             if (info.Slots.Count(present => present == new ArgSlot(ArgSlotKind.FloatReg, index * 4)) != 1) return false;
         for (int index = 0; index < invoker.DoubleArguments; index++)

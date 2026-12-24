@@ -414,7 +414,8 @@ public static class OutlinedCleanups
                 var layout = program.Layouts.SizeOf(type);
                 return layout.Known ? layout.Size : -1;
             }
-            int size = p?.Role == ParamRole.ReturnBuffer ? abi.ReturnSize
+            int size = p?.Role == ParamRole.ReturnBuffer
+                ? (abi.ReturnSize > 0 ? abi.ReturnSize : p.Type != null ? SizeOf(p.Type) : -1)
                 : p?.Role == ParamRole.This && p.Type?.Definition is { IsValueType: true } ? SizeOf(p.Type)
                 : p?.Type is ByRefSig byRef ? SizeOf(byRef.ElementType)
                 : p?.Pass == PassKind.Indirect ? p.Size : -1;
@@ -540,7 +541,8 @@ public static class OutlinedCleanups
         foreach (Node store in writes)
         {
             if (!StackOffset(store.In[0], sp, out int destination) || store.In[1] is not { Op: Op.Load, In.Length: 1 } load ||
-                !StackOffset(load.In[0], sp, out int source) || !load.Type.IsInt()) return false;
+                !StackOffset(load.In[0], sp, out int source) ||
+                (!load.Type.IsInt() && load.Type is not (VT.F32 or VT.F64))) return false;
             int width = load.Type.Bytes(), relative = destination - receiver;
             if (width is not (1 or 2 or 4 or 8) || relative < 0 || relative + width > size) return false;
             temporary ??= source - relative;
@@ -562,8 +564,7 @@ public static class OutlinedCleanups
 
     private static bool Initializes(ProgramAnalysis program, Node call, Node sp, int receiver, TypeSig type)
     {
-        if (call.Aux is not CallInfo { Indirect: false, Intrinsic: null, NoReturn: false } info ||
-            IntegerInput(call, 8) is not { } buffer || !StackOffset(buffer, sp, out int at) || at != receiver) return false;
+        if (call.Aux is not CallInfo { Indirect: false, Intrinsic: null, NoReturn: false } info) return false;
         IEnumerable<(MethodDef Method, MethodInst? Instance)> candidates = [];
         if (program.Model.MethodsByAddress.TryGetValue(info.Target, out var methods))
             candidates = candidates.Concat(methods.Select(m => (m, (MethodInst?)null)));
@@ -579,11 +580,20 @@ public static class OutlinedCleanups
                     ? program.Model.ResolveUsageSlot(input.In[0].UImm) : null;
             if (usage is { Kind: UsageKind.MethodRef, MethodInst: { } specific } && ReferenceEquals(specific.Method, method))
             {
-                if (!OutlinedCleanup.HasCompatibleBody(program, info.Target, specific)) continue;
-                abi = program.Abi.For(specific);
+                if (OutlinedCleanup.HasCompatibleBody(program, info.Target, specific))
+                    abi = program.Abi.For(specific);
+                else if (instance != null && FullySharedAbi.IsBodyFor(specific.Method, instance) &&
+                         specific.ClassArguments.Length == method.DeclaringType.GenericParameters.Length &&
+                         specific.MethodArguments.Length == method.GenericParameters.Length &&
+                         !specific.ClassArguments.Any(t => t.ContainsGenericParameter) &&
+                         !specific.MethodArguments.Any(t => t.ContainsGenericParameter))
+                    abi = program.Abi.ForBody(specific.Method, specific.ClassArguments, specific.MethodArguments, instance);
+                else continue;
             }
             else if (method.DeclaringType.GenericParameters.Length != 0 || method.GenericParameters.Length != 0) continue;
-            if (abi.Known && abi.Return == ReturnKind.Buffer && abi.ReturnBuffer is { Position: 8 } &&
+            if (abi.Known && abi.Return == ReturnKind.Buffer &&
+                abi.ReturnBuffer is { Position: var bufPos and >= 0 and <= 8 } &&
+                IntegerInput(call, bufPos) is { } buffer && StackOffset(buffer, sp, out int at) && at == receiver &&
                 abi.ReturnType.Key == type.Key && !abi.ReturnType.ContainsGenericParameter) return true;
         }
         return false;

@@ -51,17 +51,29 @@ public sealed partial class HirBuilder
         if (_ptr != 8 || select.Type != VT.I64 || select.In.Length != 3) return null;
         if (select.In[1].Dead || select.In[2].Dead) return null;
         int width = 0;
-        foreach (Node user in _fn.Blocks.SelectMany(block => block.Phis.Concat(block.Nodes)))
+        var seen = new HashSet<Node> { select };
+        var work = new Queue<Node>();
+        work.Enqueue(select);
+        while (work.Count > 0)
         {
-            if (user.Dead || !user.In.Contains(select)) continue;
-            if (user.Op == Op.Phi) continue;
-            if (user.Op is not (Op.Load or Op.Store) || user.In.Length != (user.Op == Op.Load ? 1 : 2) ||
-                !ReferenceEquals(user.In[0], select) || user.Op == Op.Store && ReferenceEquals(user.In[1], select))
-                return null;
-            int bytes = user.Op == Op.Load ? user.Type.Bytes() : user.In[1].Type.Bytes();
-            if (bytes <= 0 || width != 0 && bytes != width) return null;
-            width = bytes;
+            Node cur = work.Dequeue();
+            foreach (Node user in _fn.Blocks.SelectMany(block => block.Phis.Concat(block.Nodes)))
+            {
+                if (user.Dead || !user.In.Contains(cur)) continue;
+                if (user.Op == Op.Phi)
+                {
+                    if (seen.Add(user)) work.Enqueue(user);
+                    continue;
+                }
+                if (user.Op is not (Op.Load or Op.Store) || user.In.Length != (user.Op == Op.Load ? 1 : 2) ||
+                    !ReferenceEquals(user.In[0], cur) || user.Op == Op.Store && ReferenceEquals(user.In[1], cur))
+                    return null;
+                int bytes = user.Op == Op.Load ? user.Type.Bytes() : user.In[1].Type.Bytes();
+                if (bytes <= 0 || width != 0 && bytes != width) return null;
+                width = bytes;
+            }
         }
+        if (width == 0) return null;
         // Only handle mixed frame/non-frame or two SRef addresses here; FrameAddressSelect handles frame/frame.
         if (IsFrameAddress(select.In[1], out _) && IsFrameAddress(select.In[2], out _)) return null;
         HExpr? LocOf(Node n)

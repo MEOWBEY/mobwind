@@ -2049,6 +2049,7 @@ public sealed partial class MethodPipeline
     {
         if (built.TryOriginalInvokerAccess(call, inputIndex, out int invokerExtent, out _)) return invokerExtent;
         if (built.RuntimeBlockExtent(call, inputIndex) is > 0 and var runtimeExtent) return runtimeExtent;
+        if (built.InstanceFieldExtent(call, inputIndex) is > 0 and var fieldOwnerExtent) return fieldOwnerExtent;
         if (!NoUntakenInputs && built.NativeReceiverInputIsUnused(call, inputIndex)) return StackPromotion.NotTaken;
         // The generated invoker consumes its exact pointer vector, not every higher frame
         // slot. Keep pointee/receiver effects separate; no byref-retention or write-only fact follows.

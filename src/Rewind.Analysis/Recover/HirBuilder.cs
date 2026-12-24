@@ -1142,9 +1142,11 @@ public sealed partial class HirBuilder
         PlanMixedTypedAddressPhis();
         PlanNullableFrameAddresses();
         foreach (Block b in cfg.ReversePostOrder) DeclarePhis(b);
+        PlanClosedValueTypeBranches();
         PlanRuntimeInvokers();
         PlanRuntimeStackGuards();
         PlanMethodInfoInvokers();
+        PlanInterfaceInvokerDispatches();
         PlanStructuredCleanupFrames();
         PlanUncheckedDelegateViews();
         PlanOriginalInvokers();
@@ -1896,6 +1898,11 @@ public sealed partial class HirBuilder
         AppendIndexedFramePhiCopies(from, to, copies);
         foreach (Node phi in to.Phis)
         {
+            if (_closedPhiForward.TryGetValue(phi, out Node? closedLive))
+            {
+                if (!_closedDeadBlocks.Contains(from)) _sem[phi] = Eval(closedLive);
+                continue;
+            }
             if (!_phiVar.TryGetValue(phi, out HVar? variable) || index >= phi.In.Length) continue;
             Node input = phi.In[index];
             if (ReferenceEquals(input, phi)) continue;
@@ -2247,8 +2254,10 @@ public sealed partial class HirBuilder
     private void ProcessBlock(Block b)
     {
         if (_runtimeReachable != null && !_runtimeReachable.Contains(b)) return;
+        if (_interfaceInvokerSkippedBlocks.Contains(b) || _closedDeadBlocks.Contains(b)) return;
         _block = b;
         _cur = _hblock[b];
+        if (TryActivateInterfaceInvoker(b)) return;
         RefineTypeMetadataPhis(b);
         foreach (Node n in b.Nodes)
         {
@@ -2261,7 +2270,10 @@ public sealed partial class HirBuilder
             {
                 case Op.Load when TryEmitMdArrayRead(n):
                     break;
+                case Op.Load when _interfaceInvokerIgnoredLoads.Contains(n):
+                    break;
                 case Op.Store:
+                    if (_interfaceInvokerIgnoredStores.Contains(n)) break;
                     if (EmitMethodInfoInvokerStore(n)) break;
                     if (_referenceSnapshotStores.Contains(n)) break;
                     // A piece of a struct copy: the copy stands where its last piece is stored.
@@ -2496,6 +2508,11 @@ public sealed partial class HirBuilder
             {
                 // Both native views of the same T become one argument only after proving the exact
                 // value-type/reference marshalling diamond and the invoker consuming its result.
+                if (_closedValueTypeGuards.TryGetValue(b, out Block? closedLive))
+                {
+                    int way = b.Succs.IndexOf(closedLive);
+                    if (way >= 0) { Emit(new HJump(Edge(way)), term.Addr); break; }
+                }
                 if (_runtimeStackGuards.Contains(b))
                 {
                     Emit(new HJump(Edge(1)), term.Addr);

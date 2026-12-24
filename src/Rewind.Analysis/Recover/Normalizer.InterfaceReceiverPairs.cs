@@ -49,10 +49,13 @@ public sealed partial class Normalizer
                 Resolve(Resolve(call.In[0]).In[0]) is not { Op: Op.Phi, Type: VT.I64, Block: { } join } entry ||
                 entry.Aux != null || !join.Phis.Contains(entry) ||
                 IntArg(call, 0) is not { } rawObject ||
-                Resolve(rawObject) is not { Op: Op.Phi, Type: VT.I64, Aux: null } obj ||
-                !ReferenceEquals(obj.Block, join) || !join.Phis.Contains(obj) ||
-                join.Preds.Count is < 2 or > 16 || entry.In.Length != join.Preds.Count || obj.In.Length != join.Preds.Count)
+                Resolve(rawObject) is not { Type: VT.I64 } obj ||
+                join.Preds.Count is < 2 or > 16 || entry.In.Length != join.Preds.Count)
                 continue;
+            bool pairedObject = obj.Op == Op.Phi && ReferenceEquals(obj.Block, join) &&
+                obj.Aux == null && join.Phis.Contains(obj) && obj.In.Length == join.Preds.Count;
+            if (obj.Op == Op.Phi && ReferenceEquals(obj.Block, join) && !pairedObject) continue;
+            if (!pairedObject && obj.Block is { } objBlock && (ReferenceEquals(objBlock, join) || !cfg.Dominates(objBlock, join))) continue;
 
             // A real, already named slow lookup nominates the interface/slot. Fast leaves still
             // have to prove their own original class, interface equality and bounded table walk.
@@ -136,7 +139,9 @@ public sealed partial class Normalizer
             // Leave raw fast entries in place until each search region passes its independent
             // closure/ordinary-value proof. Replacing them early would strand the original loop.
             if (!allEntries) continue;
-            Node idiom = _fn.NewNode(Op.Idiom, VT.I64, join, obj, _fn.NewNode(Op.Const, VT.I64, null), slot);
+            Node slotConst = _fn.NewNode(Op.Const, VT.I64, null);
+            slotConst.Imm = slot.Imm;
+            Node idiom = _fn.NewNode(Op.Idiom, VT.I64, join, obj, _fn.NewNode(Op.Const, VT.I64, null), slotConst);
             idiom.Imm = (long)IdiomKind.InterfaceEntry;
             idiom.Aux = face;
             join.Nodes.Insert(0, idiom);

@@ -166,7 +166,9 @@ public sealed partial class A64Cfg
                             // Retain the upstream straight-line form only outside exception-sensitive CFGs.
                             bool exceptionSensitive = extraRoots != null || extraLeaders != null || splitAfter != null ||
                                 image is ElfImage exceptionImage && exceptionImage.ExceptionTableOf(start)?.CallSites.Any() == true;
-                            List<ulong>? island = exceptionSensitive ? null : ReturningBranchIsland(target);
+                            List<ulong>? island = exceptionSensitive
+                                ? StaticLoadVeneer(context, instructions, leaders, ins, start, limit)
+                                : ReturningBranchIsland(target);
                             if (island != null)
                             {
                                 foreach (ulong address in island) branchIslands.Add(address);
@@ -327,6 +329,58 @@ public sealed partial class A64Cfg
             sourceAddress < site.End).Take(2).ToArray();
         return sites is [{ LandingPad: 0, Action: 0, Filter: 0, CatchAll: false } site] &&
             site.Start <= branch.Address && site.End >= branch.NextAddress + 4;
+    }
+
+    // Linker erratum-843419 veneers move one ADRP-relative static data load (typically .got or .bss)
+    // out of line and immediately branch back to branch.NextAddress. Because the base register is
+    // proved to come straight from an ADRP in the same linear block and the target address lies
+    // wholly inside a mapped non-executable static section, the load cannot fault or unwind.
+    private static List<ulong>? StaticLoadVeneer(ICodeContext context,
+        SortedDictionary<ulong, A64Instruction> instructions, HashSet<ulong> leaders,
+        in A64Instruction branch, ulong start, ulong limit)
+    {
+        NativeImage image = context.Image;
+        if (branch.Op != A64Op.B || branch.NextAddress >= limit ||
+            context.IsFunctionStart(branch.NextAddress) || context.IsNoReturn(branch.Target))
+            return null;
+        ulong target = branch.Target;
+        if ((target & 3) != 0 || target >= start && target < limit || target > ulong.MaxValue - 8 ||
+            context.IsFunctionStart(target) || context.IsFunctionStart(target + 4) ||
+            !image.IsMapped(target, 8) ||
+            image.SectionAt(target) is not { IsExecutable: true, IsWritable: false } islandSection ||
+            (islandSection.Flags & SectionFlags.Read) == 0 || islandSection.End - target < 8 ||
+            image.FunctionTable.Any(r => r.Start < target + 8 && target < r.End))
+            return null;
+        A64Instruction load = A64Decoder.Decode(image.U32(target), target);
+        A64Instruction back = A64Decoder.Decode(image.U32(target + 4), target + 4);
+        if (load.Op != A64Op.Ldr || load.Mode != A64Mode.Offset ||
+            load.Rn >= A64Instruction.Zr || load.Size is not (1 or 2 or 4 or 8 or 16) ||
+            load.Imm < 0 || back.Op != A64Op.B || back.Target != branch.NextAddress)
+            return null;
+        ulong page = 0;
+        bool foundPage = false;
+        ulong cur = branch.Address;
+        for (int step = 0; step < 4; step++)
+        {
+            if (leaders.Contains(cur) || cur < start + 4) break;
+            cur -= 4;
+            if (!instructions.TryGetValue(cur, out A64Instruction prev) || prev.IsCall || prev.IsBranch) break;
+            if (prev.Op == A64Op.Adrp && prev.Rd == load.Rn)
+            {
+                page = prev.Target;
+                foundPage = true;
+                break;
+            }
+            if (Writes(prev, load.Rn)) break;
+        }
+        if (!foundPage || page > ulong.MaxValue - (ulong)load.Imm) return null;
+        ulong slot = page + (ulong)load.Imm;
+        if (slot < 4096 || slot > ulong.MaxValue - (ulong)load.Size) return null;
+        ulong end = slot + (ulong)load.Size;
+        ImageSection? data = image.Sections.FirstOrDefault(s => s.Va <= slot && end <= s.End);
+        if (data == null || data.IsExecutable || (data.Flags & SectionFlags.Read) == 0) return null;
+        if ((data.Flags & SectionFlags.ZeroFill) == 0 && !image.IsMapped(slot, load.Size)) return null;
+        return [target, target + 4];
     }
 
     /// <summary>

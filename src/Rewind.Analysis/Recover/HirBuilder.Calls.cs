@@ -2701,6 +2701,7 @@ public sealed partial class HirBuilder
         if (TryEmitRetainedInterfaceDispatch(call, tail)) return;
         if (EmitUncheckedDelegateView(call, tail)) return;
         if (EmitBurstDirectCall(call, tail)) return;
+        if (!tail && TryEmitInterfaceInvokerDispatch(call, tail)) return;
         if (!tail && EmitMethodInfoInvoker(call)) return;
         Node targetNode = call.In[0];
         // The code of one virtual method or another, by the way in, then called: the compiler merged the calls
@@ -3280,6 +3281,22 @@ public sealed partial class HirBuilder
     /// instance fields this way: the field belongs to the definition, its type is written with the definition's
     /// type parameters, and the class the call was made on is what those parameters stand for.
     /// </summary>
+    internal int InstanceFieldExtent(Node call, int inputIndex)
+    {
+        if (call.Op is not (Op.Call or Op.TailCall) ||
+            call.Aux is not CallInfo { Indirect: false, Intrinsic: null } info ||
+            _p.Helpers.KindAt(info.Target) != HelperKind.GetInstanceFieldDataPointer ||
+            IntAt(call, 1) is not { } fieldNode ||
+            (uint)inputIndex >= (uint)info.Slots.Count ||
+            info.Slots[inputIndex] != new ArgSlot(ArgSlotKind.IntReg, 0))
+            return -1;
+        if (GenericMemoryFieldInfo(fieldNode) is not { } fieldInfo) return -1;
+        if (fieldInfo.Field.IsStatic || fieldInfo.Field.IsLiteral) return -1;
+        TypeSig owner = fieldInfo.DeclaringType ?? fieldInfo.Field.DeclaringType.Sig;
+        if (!owner.IsValueType || Open(owner)) return -1;
+        return _p.Layouts.SizeOf(owner) is { Known: true, Size: > 0 } layout ? layout.Size : -1;
+    }
+
     private HField? InstanceField(Node obj, Node fieldNode)
     {
         var info = GenericMemoryFieldInfo(fieldNode) ?? Eval(fieldNode) as SFieldInfo;
@@ -3303,11 +3320,9 @@ public sealed partial class HirBuilder
                     !Open(owner) && Nameable(owner) && !FrameConflicts.Contains(frameOff) &&
                     _p.Layouts.SizeOf(owner) is { Known: true, Size: > 0 } ownerLay &&
                     held is PrimitiveSig { Element: Il2CppTypeEnum.I1 or Il2CppTypeEnum.U1 or Il2CppTypeEnum.I2 or Il2CppTypeEnum.U2 or Il2CppTypeEnum.I4 or Il2CppTypeEnum.U4 or Il2CppTypeEnum.I8 or Il2CppTypeEnum.U8 } &&
-                    _p.Layouts.SizeOf(held) is { Known: true } heldLay && heldLay.Size == ownerLay.Size &&
-                    !RefinedFrameTypes.ContainsKey(frameOff))
+                    _p.Layouts.SizeOf(held) is { Known: true } heldLay && heldLay.Size == ownerLay.Size)
                 {
-                    RefinedFrameTypes[frameOff] = owner;
-                    FrameTypesRefined = true;
+                    TryRefineTypedFrameSlot(frameOff, owner, ownerLay.Size);
                 }
             }
             if (target?.Type?.Key != owner.Key) return null;

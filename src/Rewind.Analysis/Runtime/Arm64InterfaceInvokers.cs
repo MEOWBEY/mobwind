@@ -10,6 +10,8 @@ public sealed record Arm64InterfaceInvoker(int IntegerArguments, int SingleArgum
     public uint Int32Mask { get; init; }
     /// <summary>Count of leading double-precision FP registers saved/restored verbatim.</summary>
     public int DoubleArguments { get; init; }
+    /// <summary>True when AAPCS64 indirect return buffer pointer x8 is preserved and forwarded unchanged.</summary>
+    public bool HasReturnBuffer { get; init; }
 
     // Every instruction is checked, including the failed-search edge, loop bound, all callee-saved
     // registers and LR. Only the layout-dependent operands and the independently identified slow
@@ -108,6 +110,7 @@ public sealed record Arm64InterfaceInvoker(int IntegerArguments, int SingleArgum
         var gpMap = new Dictionary<byte, (string Kind, int Idx, bool Is64)>();
         var fpMap = new Dictionary<byte, (int Idx, byte Size)>();
         byte? objReg = null;
+        byte sretReg = 255;
         byte classReg = 255, countReg = 255, ptrReg = 255, slotReg = 255;
         bool slotMoved = false;
         int loopCheckIdx = -1;
@@ -164,7 +167,7 @@ public sealed record Arm64InterfaceInvoker(int IntegerArguments, int SingleArgum
                 continue;
             }
             if (cur.Op == A64Op.Ldr && !cur.Signed && !cur.Vector && cur.Size == 8 &&
-                cur.Mode == A64Mode.Offset && cur.Imm == 0 && cur.Rn == 2 && classReg == 255)
+                cur.Mode == A64Mode.Offset && cur.Imm == 0 && (cur.Rn == 2 || objReg is { } savedRec && cur.Rn == savedRec) && classReg == 255)
             {
                 classReg = cur.Rd;
                 continue;
@@ -173,10 +176,12 @@ public sealed record Arm64InterfaceInvoker(int IntegerArguments, int SingleArgum
             {
                 if (dst == 2 && src == 0 && !is64 && !slotMoved)
                 { slotMoved = true; slotReg = 2; continue; }
-                if (IsCalleeSavedGp(dst) && !gpMap.ContainsKey(dst))
+                if (IsCalleeSavedGp(dst) && !gpMap.ContainsKey(dst) && dst != sretReg)
                 {
                     if (src == 2 && is64 && objReg == null)
                     { objReg = dst; gpMap[dst] = ("obj", 0, true); continue; }
+                    if (src == 8 && is64 && sretReg == 255)
+                    { sretReg = dst; continue; }
                     if (src is >= 3 and <= 7)
                     { gpMap[dst] = ("arg", src - 3, is64); continue; }
                 }
@@ -191,6 +196,7 @@ public sealed record Arm64InterfaceInvoker(int IntegerArguments, int SingleArgum
         }
         if (loopCheckIdx < 0 || frameSize == 0 || !gpSlots.ContainsValue(30) || classReg == 255) return null;
         foreach (byte r in gpMap.Keys) if (!gpSlots.ContainsValue(r)) return null;
+        if (sretReg != 255 && !gpSlots.ContainsValue(sretReg)) return null;
         foreach (byte r in fpMap.Keys) if (!fpSlots.Values.Any(v => v.Reg == r)) return null;
         if (objReg is not { } savedObj) return null;
         int i = loopCheckIdx + 1;
@@ -251,10 +257,11 @@ public sealed record Arm64InterfaceInvoker(int IntegerArguments, int SingleArgum
             addSlot.Rd != vIdxReg || addSlot.Rn != vIdxReg || addSlot.Rm != slotReg) return null;
         i++;
         if (ins[i] is not { Op: A64Op.AddExt, Is64: true, Extend: A64Extend.Sxtw, Amount: 4 } addVtbl ||
-            addVtbl.Rd != classReg || addVtbl.Rn != classReg || addVtbl.Rm != vIdxReg) return null;
+            addVtbl.Rn != classReg || addVtbl.Rm != vIdxReg) return null;
+        byte vtblReg = addVtbl.Rd;
         i++;
         if (ins[i] is not { Op: A64Op.AddImm, Is64: true, Rd: 0 } addVBase ||
-            addVBase.Rn != classReg || addVBase.Imm != klass.VTable) return null;
+            addVBase.Rn != vtblReg || addVBase.Imm != klass.VTable) return null;
         i++;
         if (ins[i].Address != tailAddr) return null;
         if (ins[i] is not { Op: A64Op.Ldp, Vector: false, Size: 8, Mode: A64Mode.Offset, Imm: 0, Rn: 0 } ldpEntry ||
@@ -263,7 +270,7 @@ public sealed record Arm64InterfaceInvoker(int IntegerArguments, int SingleArgum
         i++;
 
         var fwdGp = new Dictionary<int, (int OrigIdx, bool Is64)>();
-        bool fwdObj = false;
+        bool fwdObj = false, fwdSret = false;
         var fwdFp = new Dictionary<int, byte>();
         var restoredGp = new HashSet<long>();
         var restoredFp = new HashSet<long>();
@@ -273,6 +280,12 @@ public sealed record Arm64InterfaceInvoker(int IntegerArguments, int SingleArgum
             A64Instruction cur = ins[i];
             if (IsMovReg(cur, out byte dst, out byte src, out bool is64))
             {
+                if (sretReg != 255 && src == sretReg)
+                {
+                    if (dst != 8 || !is64 || fwdSret) return null;
+                    fwdSret = true;
+                    continue;
+                }
                 if (!gpMap.TryGetValue(src, out var origin)) return null;
                 if (origin.Kind == "obj")
                 {
@@ -336,7 +349,7 @@ public sealed record Arm64InterfaceInvoker(int IntegerArguments, int SingleArgum
             { spRestored = true; continue; }
             return null;
         }
-        if (!fwdObj || !spRestored || restoredGp.Count != gpSlots.Count || restoredFp.Count != fpSlots.Count) return null;
+        if (!fwdObj || (sretReg != 255) != fwdSret || !spRestored || restoredGp.Count != gpSlots.Count || restoredFp.Count != fpSlots.Count) return null;
         int intCount = gpMap.Values.Count(v => v.Kind == "arg");
         if (fwdGp.Count != intCount || methodReg != intCount + 1 || codeReg <= methodReg) return null;
         uint int32Mask = 0;
@@ -354,6 +367,6 @@ public sealed record Arm64InterfaceInvoker(int IntegerArguments, int SingleArgum
         for (int k = 0; k < fpCount; k++)
             if (!fwdFp.TryGetValue(k, out byte sz) || sz != fpWidth) return null;
 
-        return new Arm64InterfaceInvoker(intCount, singles) { Int32Mask = int32Mask, DoubleArguments = doubles };
+        return new Arm64InterfaceInvoker(intCount, singles) { Int32Mask = int32Mask, DoubleArguments = doubles, HasReturnBuffer = fwdSret };
     }
 }

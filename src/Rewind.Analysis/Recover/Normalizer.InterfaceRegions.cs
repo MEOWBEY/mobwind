@@ -13,7 +13,8 @@ public sealed partial class Normalizer
     {
         if (_interfaceBridgeBudget == 0 || _fn.Blocks.Count > 2048 ||
             idiom.Aux is not TypeSig { Definition.IsInterface: true } ||
-            slow.Scope != -1 || slow.Terminator?.Op != Op.Jump || slow.Succs.Count != 1) return false;
+            slow.Terminator?.Op != Op.Jump || slow.Succs.Count != 1) return false;
+        int scope = slow.Scope;
         // Once the runtime helper has its exact metadata meaning, a shared slow block can
         // be separated along its original incoming edges. Each copy executes the same lookup
         // once after the same predecessor effects, with that edge's original object/arguments.
@@ -21,14 +22,14 @@ public sealed partial class Normalizer
             CloneInterfaceBridge(slow, call)) return true;
         Block join = slow.Succs[0];
         int incoming = join.Preds.IndexOf(slow);
-        if (join.Scope != -1 || incoming < 0 || join.Preds.Distinct().Count() != join.Preds.Count ||
+        if (join.Scope != scope || incoming < 0 || join.Preds.Distinct().Count() != join.Preds.Count ||
             !join.Phis.Any(phi => phi.In.Length == join.Preds.Count &&
                 ReferenceEquals(Resolve(phi.In[incoming]), result))) return false;
         var cfg = new Cfg(_fn);
         Block? start = cfg.ImmediateDominator(slow);
         for (int depth = 0; start != null && depth < 12; depth++, start = cfg.ImmediateDominator(start))
         {
-            if (ReferenceEquals(start, join) || start.Scope != -1 ||
+            if (ReferenceEquals(start, join) || start.Scope != scope ||
                 !InterfaceCountGuard(start, idiom.In[0])) continue;
             var region = new HashSet<Block>();
             var work = new Stack<Block>(start.Succs);
@@ -36,7 +37,7 @@ public sealed partial class Normalizer
             while (work.TryPop(out Block? block))
             {
                 if (ReferenceEquals(block, join) || !region.Add(block)) continue;
-                if (ReferenceEquals(block, start) || region.Count > 24 || block.Scope != -1 ||
+                if (ReferenceEquals(block, start) || region.Count > 24 || block.Scope != scope ||
                     block.Terminator?.Op is not (Op.Jump or Op.Branch) ||
                     block.Nodes.Any(node => !node.Dead &&
                         (node.Op is Op.Store or Op.Return or Op.TailCall or Op.Switch or Op.Unreachable ||
@@ -116,7 +117,8 @@ public sealed partial class Normalizer
     private bool CloneInterfaceBridge(Block original, Node? lookup = null)
     {
         if (_interfaceBridgeBudget < original.Preds.Count || _result.Casts.Count != 0 ||
-            _result.CheckedArithmetic.Count != 0 || original.Scope != -1 ||
+            _result.CheckedArithmetic.Count != 0 ||
+            _fn.TryRegions.Any(region => region.Funclet == original.Start) ||
             original.Preds.Count is < 2 or > 4 || original.Phis.Count > 64 ||
             original.Nodes.Count is < 1 or > 24 || original.Terminator?.Op != Op.Jump ||
             original.Succs.Count != 1 || original.Preds.Distinct().Count() != original.Preds.Count ||

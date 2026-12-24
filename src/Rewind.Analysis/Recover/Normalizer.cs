@@ -60,6 +60,7 @@ public sealed partial class Normalizer(ProgramAnalysis program)
         _pendingKnownClassInitProof.Clear();
         _slotValues.Clear();
         _lazyTargets.Clear();
+        _interfaceBridgeBudget = 64;
         RememberReferenceReinterpretations();
         RememberInterfaceDispatchTypes();
         if (ExpandLookupTables()) ApplyReplacements();
@@ -537,18 +538,30 @@ public sealed partial class Normalizer(ProgramAnalysis program)
     /// </summary>
     private void RemoveNoOpTailCalls()
     {
-        foreach (Block b in _fn.Blocks)
-            if (b.Terminator is { Op: Op.Return } r && r.In.Length != 0)
-                return;
+        bool returnsValue = _fn.Blocks.Any(b => b.Terminator is { Op: Op.Return } r && r.In.Length != 0);
+        bool hasModelDefs = program.Model.MethodsByAddress.TryGetValue(_fn.Address, out var defs) && defs.Count > 0;
+        bool modelReturnsRefValue = hasModelDefs &&
+            defs!.All(d => !d.ReturnType.IsVoid && !d.ReturnType.IsValueType && d.ReturnType is not ByRefSig);
+        bool modelReturnsVoid = hasModelDefs && defs!.All(d => d.ReturnType.IsVoid);
         foreach (Block b in _fn.Blocks)
         {
             Node? tail = b.Terminator;
             if (tail?.Op != Op.TailCall || tail.Aux is not CallInfo { Indirect: false, Intrinsic: null } info) continue;
-            if (program.Helpers.At(info.Target) is { ManagedStoreBarrierOnly: true }) continue;
-            if (program.Helpers.KindAt(info.Target) is not (HelperKind.WriteBarrier or HelperKind.WriteBarrierForClass
+            HelperKind kind = program.Helpers.KindAt(info.Target);
+            if (kind == HelperKind.MetadataInitInline && IntArg(tail, 0) is { IsConst: true } slot &&
+                IsMetadataSlot((ulong)slot.Imm) && (modelReturnsRefValue || (!returnsValue && modelReturnsVoid)))
+            {
+                tail.Op = Op.Return;
+                tail.Aux = null;
+                tail.In = modelReturnsRefValue ? [SlotValue((ulong)slot.Imm)] : [];
+                _result.HelpersRemoved++;
+                continue;
+            }
+            if (returnsValue || program.Helpers.At(info.Target) is { ManagedStoreBarrierOnly: true }) continue;
+            if (kind is not (HelperKind.WriteBarrier or HelperKind.WriteBarrierForClass
                 or HelperKind.WriteBarrierForType or HelperKind.NullCheck or HelperKind.MetadataInit or HelperKind.ClassInit
                 or HelperKind.ArrayElementTypeCheck or HelperKind.MemoryBarrier)) continue;
-            if (program.Helpers.KindAt(info.Target) == HelperKind.NullCheck) _result.NullCheckRemoved = true;
+            if (kind == HelperKind.NullCheck) _result.NullCheckRemoved = true;
             tail.Op = Op.Return;
             tail.Aux = null;
             tail.In = [];
