@@ -1,398 +1,195 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/rewind-banner-dark.svg">
-    <img alt="Rewind: Unity IL2CPP decompiler" src="assets/rewind-banner.svg" width="100%">
+    <img alt="mobwind — Rewind IL2CPP Decompiler fork" src="assets/rewind-banner.svg" width="100%">
   </picture>
 </p>
 
-A decompiler for Unity games built with IL2CPP.
+# mobwind
 
-When Unity builds a game with IL2CPP, it converts the C# to C++, compiles that to native code, and throws the
-original .NET assemblies away. All that ships is a native binary and a metadata file. Rewind works backwards
-from those two files and gives you .NET assemblies with real method bodies, plus C# source you can read.
+**`mobwind`** is a general-purpose, correctness-first fork of [Rewind IL2CPP Decompiler](https://github.com/ratman-bit/Rewind-IL2CPP-Decompiler) combining upstream `ratman-bit/Rewind-IL2CPP-Decompiler` (`ceb8ac02`) and `kudeed/Rewind-IL2CPP` (`5e2c3c39`) with general ARM64/IL2CPP recovery improvements, zero-warning builds, cross-assembly verification, and offline **Recovery Map** tooling for humans and LLMs.
 
-Plenty of tools can recover the types and method signatures. Rewind's goal is to recover what the methods
-actually do as well.
+When Unity builds a game with IL2CPP, it converts C# to C++, compiles that to native code, and discards the original `.NET` assemblies. `mobwind` works backward from the native binary (`GameAssembly.dll`, `libil2cpp.so`, or `UnityFramework`) and `global-metadata.dat` to rebuild `.NET` assemblies with real IL method bodies, Unity-ready **C# 9** source, and a prioritized map of anything still left to restore.
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshot-dark.png">
-    <img alt="The Rewind desktop app" src="assets/screenshot-light.png" width="90%">
-  </picture>
-</p>
+> **Design rule:** Every recovery improvement in `mobwind` is strictly general, semantically sound compiler/decompiler logic — **zero game-specific hacks, zero hidden gaps, and zero build warnings**.
 
-## Download
+---
 
-On Windows, get the installer from [Releases](https://github.com/ratman-bit/Rewind-IL2CPP-Decompiler/releases):
+## Verified Benchmarks
 
-| Installer | Built from |
-| --- | --- |
-| `Rewind-main-Setup.exe`, in the newest release named `Rewind <version>` | the `main` branch: only work that passed the full test pass |
-| `Rewind-experimental-Setup.exe`, in the newest release named `Rewind <version>-experimental` | the `experimental` branch: every change first, tested or not |
+Measured on a real Unity `6000.3.22f1` Android ARM64 IL2CPP build (metadata v39, 141 assemblies, 22,638 types, 170,228 methods, `libil2cpp.so` 80.4 MB):
 
-Once `main` has a release, the one marked "Latest" is always `main`'s newest.
+### Primary Assembly (`TrueLoop.Game`, 24,016 native bodies)
 
-It installs two things for your Windows account, with no administrator rights or .NET install needed:
+| Build | Commit | Complete / Total | % | Gaps | Stubs | Warnings | Recover Time |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Upstream `0.1.350-exp` | `ceb8ac02` | 19,437 / 24,016 | 80.93% | 4,579 | 0 | — | 91.5 s |
+| `kudeed` `v0.3.127` | `5e2c3c39` | 22,232 / 24,016 | 92.57% | 1,695 | 89 | — | 480.7 s |
+| `mobwind` W3 | `c41da88` | 23,064 / 24,016 | 96.04% | 938 | 14 | 0 | 469.5 s |
+| `mobwind` W6 | `392a653` | 23,565 / 24,016 | 98.12% | 445 | 6 | 0 | 1,042.2 s |
+| `mobwind` W8 | `5a24448` | 23,603 / 24,016 | 98.28% | 407 | 6 | 0 | 1,002.0 s |
+| **`mobwind` W9** | **`c72941e`** | **23,619 / 24,016** | **98.35%** | **391** | **6** | **0** | **1,008.7 s** |
 
-- **the desktop app**, with a Start menu and desktop shortcut;
-- **the `rewind` command**, put on your PATH so it works in any terminal you open afterwards.
+- **`+4,182`** methods recovered over upstream (`+17.42%`)
+- **`+1,387`** methods recovered over `kudeed` (`+5.78%`)
+- **`+555`** methods recovered over W3 (`+2.31%`), **`0` regressions vs W8**
 
-The app keeps both up to date. It looks for a new build when it starts and every few hours, downloads it in the
-background and installs it the next time it starts. In Settings you can switch which branch you update from
-(switching installs that branch's newest build, even when it's older than yours) or turn automatic updates off.
-Each release also has a `Portable.zip` that runs without installing, but doesn't update itself.
+### Cross-Assembly Generalization Proof (W9)
 
-The installers aren't code-signed, so Windows SmartScreen may ask you to confirm the first time.
+| Assembly | Earlier Baseline | **mobwind W9** | Delta | Regressions | Recover Time |
+|---|---|---:|---:|---:|---:|
+| `TrueLoop.Framework` | 10,881 / 11,222 (`96.96%`, `f49077e`) | **10,913 / 11,222 (97.25%)** | **+33** | **0** | 175.8 s |
+| `Newtonsoft.Json` | 3,494 (`93.55%`, W3) / 3,581 (`f49077e`) | **3,585 / 3,735 (95.98%)** | **+4** vs `f49077e` (**+91** vs W3) | **0** | **61.4 s** |
 
-On Linux, each release also carries `Rewind-main-linux-x64.tar.gz` (or `Rewind-experimental-linux-x64.tar.gz`): a
-self-contained `rewind` command with no .NET install needed, extracted anywhere and run from there. The desktop
-app is WPF, so it is Windows-only; on Linux the command-line decompiler is the whole product.
+### Exported Unity C# 9 Source Quality (`--csharp 9 --sanitize-names`)
 
-## The desktop app
+- **`1,470` `.cs` files** (`1,123,545` lines)
+- **`1,214 / 1,470` (`82.6%`)** completely free of `__Rewind.*` markers
+- **`0`** `NotImplementedException` placeholders, **`0`** brace mismatches, **`0`** `TODO`s
+- Self-contained marker helper emitted automatically (`__Rewind.cs`, `__RewindPrecision.cs`)
 
-The app is a window over the `rewind` command: it runs the same `rewind.exe` and shows what it prints, so it gives
-exactly the output the command does. You choose the game (or drop it onto the window), choose between decompile,
-`dump.cs` and info, and set every option the command has. The app shows the command line it will run, so you can
-copy it into a terminal. While Rewind works, the app shows how far it got; afterwards it shows how many method
-bodies were recovered and gives you buttons for the output, the C# source and the recovery report. If a game isn't
-standard IL2CPP, it says so.
+### Codebase Footprint
 
-It's built after Material 3 Expressive: its colors are made from one color you pick (or Windows' accent color)
-with the same algorithm Android uses, in light, dark or following Windows.
+| Fork | Files in `src/` | Delta vs Upstream |
+|---|---:|---|
+| Upstream `ceb8ac02` | 197 `.cs` | baseline |
+| `kudeed` `5e2c3c39` | 759 `.cs` | `+85,450 / -13,210` |
+| `mobwind` W9 (`ea0cceb`) | 794 `.cs` (`145,127` lines) | `+4,295 / -215` vs `kudeed` |
 
-## Before you start
+---
 
-Rewind only reads standard IL2CPP builds. If a game's metadata is encrypted or modified, or the game is
-protected in some other way, Rewind tells you so and stops. It has no decryption, memory dumping or anti-cheat
-bypass features, and that's on purpose.
+## Key Improvements Over Upstream & `kudeed`
 
-## What it reads
+- **ARM64 Interface & Delegate Recovery:** Structural `Arm64InterfaceInvoker` recognition with exact AAPCS64 slot shapes (stripping leaked stack captures before `StackSplitting`), shared-generic `Action`/`Func` invoke ABIs, dynamic `Il2CppClass` offsets across Unity versions, and uniform-scope interface bridge splitting.
+- **Generic Memory & Field Access:** `Arm64GenericFieldGetterShape` RGCTX lowering, closed `GenericInstSig` / `SzArraySig` covariance in `WiderGetterResult` (`List<T>` / `T[]` → `IReadOnlyList<T>`, `Dictionary<K,V>` → `IReadOnlyDictionary<K,V>`), and fresh object-array element provenance.
+- **ARM64 Lifting, Math & Exceptions:** `VecKind.Rev32`, narrowed and pre-shifted Granlund-Montgomery `ConstantDivisions`, multi-entry try region carving (`A64Lifter.MultiEntryTries`), kept landing-pad routing (`A64Lifter.KeptPads`), non-block catch header tracing, and `ClassInitDiamond` cleanup.
+- **Performance:** Lock-free O(log N) prefix-max-end binary search for `FunctionTable` overlaps (`NativeImage.cs`) and `_uses`-indexed `FrameSelects` lookups.
+- **Universal Recovery Tooling (`scripts/`):**
+  - `compare-bench.py` — UTF-16LE-safe benchmark, regression, and wall-time comparator.
+  - `build-gap-bundle.py` — offline JSON/Markdown gap bundle with metadata tokens, ARM64 disassembly slices, recipes, and grouped shared unidentified native targets.
+  - `build-recovery-map.py` — game-agnostic **P0–P3** priority map with `"Can it work without it?"` verdicts, Mermaid roadmap, C# fan-in, and `__Rewind.*` marker audit.
 
-| Build | What you give Rewind | Types, signatures, `dump.cs` | Method bodies |
-| --- | --- | --- | --- |
-| Windows, x64 | the game folder, its `.exe`, or `GameAssembly.dll` | yes | yes |
-| Android, ARM64 (`arm64-v8a`) | the APK, XAPK, APKS or AAB, or `libil2cpp.so` | yes | yes |
-| Android, 32-bit ARM or x86 (`armeabi-v7a`, `x86`), and any other 32-bit build | the same | yes | placeholders |
-| x64 for other systems (Android `x86_64`, Linux, macOS) | the same | yes | placeholders: that code passes arguments in other registers than Windows code |
-| iOS and macOS (Mach-O) | the IPA or `UnityFramework` | written from the format, not tested | not tested |
+---
 
-A package that holds several ABIs is read as ARM64 when it has ARM64 code; `--abi` picks another one.
+## What It Reads
 
-Both kinds of method body go through the same steps and come out in the same form. An ARM64 game needs nothing
-extra: Rewind reads the APK as it is, and recognizes the runtime's functions with an Android signature library or,
-where no library fits the game's Unity version, by the way the game's own code uses them (see "Android (ARM64)"
-under "How well it works").
+| Build | Input | Types & `dump.cs` | Method Bodies |
+|---|---|---|---|
+| Windows x64 | game folder, `.exe`, or `GameAssembly.dll` | yes | yes |
+| Android ARM64 (`arm64-v8a`) | APK, XAPK, APKS, AAB, or `libil2cpp.so` | yes | yes |
+| Android 32-bit ARM / x86 | same | yes | placeholders |
+| Linux / macOS / Android `x86_64` | same | yes | placeholders (non-Win64 ABI) |
+| iOS / macOS (Mach-O) | IPA or `UnityFramework` | untested | untested |
+
+`mobwind` only reads standard, unencrypted IL2CPP builds (metadata v24–v39). It contains no decryption, memory dumping, or anti-cheat bypass features.
+
+---
 
 ## Building
 
-You need the .NET 10 SDK.
+Requires the **.NET 10 SDK** (and Python 3.10+ for the optional offline analysis scripts; Capstone + `pyelftools` enable ARM64 disassembly slices in `build-gap-bundle.py`).
 
-```
+```powershell
 dotnet build Rewind.slnx -c Release
 ```
 
-The command-line tool ends up in `src/Rewind.Cli/bin/Release/net10.0/rewind.dll`, and you run it with
-`dotnet`:
+The CLI builds to `src/Rewind.Cli/bin/Release/net10.0/rewind.dll` and the lab tool to `src/Rewind.Lab/bin/Release/net10.0/rewind-lab.dll`. The WPF desktop app (`src/Rewind.Gui`) is Windows-only.
 
-```
+---
+
+## Quick Start
+
+### 1. Inspect or Dump Metadata
+```powershell
 dotnet src/Rewind.Cli/bin/Release/net10.0/rewind.dll info path/to/game
+dotnet src/Rewind.Cli/bin/Release/net10.0/rewind.dll dump path/to/game -o out/dump
 ```
 
-Run it from the repo folder so it finds the signature libraries in `signatures/`, or point at a library or a
-folder of them with `--signatures`.
-
-The desktop app (Windows only) builds to `src/Rewind.Gui/bin/Release/net10.0-windows/Rewind.Gui.exe`. Run from
-there, it uses the command-line tool built in the same clone; you can point it at another `rewind.exe` in
-Settings.
-
-To build the installer yourself, install Velopack's packaging tool once and run the script:
-
-```
-dotnet tool install -g vpk --version 1.2.161
-powershell -ExecutionPolicy Bypass -File installer/pack.ps1
+### 2. Decompile to .NET Assemblies + Unity C# 9 Source
+```powershell
+dotnet src/Rewind.Cli/bin/Release/net10.0/rewind.dll decompile path/to/game `
+  --assembly MyAssembly --csharp 9 --sanitize-names -o out/my-game
 ```
 
-It publishes both programs for Windows x64 into one folder and packs it into `artifacts/installer/`. The
-`main` or `experimental` channel follows the branch you're on, and the version is `installer/version.txt` followed
-by the number of commits (for example `0.1.80`, or `0.1.80-experimental`). You don't need to do this to get a
-release: the workflow in `.github/workflows/release.yml` runs the same script on every push to `main` and
-`experimental`, and publishes the result as a GitHub release.
+> **Note:** Pass `--signatures` only when targeting a specific compatible `.sig` file; omitting it lets `rewind.dll` auto-select the best matching signature library inside `signatures/`.
 
-## Using it
-
-There are three commands:
-
-```
-rewind info <input>                   what the input is and whether Rewind can read it
-rewind dump <input> [-o <dir>]        writes dump.cs: every type and member, with addresses and offsets
-rewind decompile <input> [-o <dir>]   rebuilds the assemblies and writes C# source
+### 3. Generate the Gap Bundle & Prioritized Recovery Map
+```powershell
+python scripts/build-gap-bundle.py out/my-game --so path/to/libil2cpp.so
+python scripts/build-recovery-map.py out/my-game --cs-dir out/my-game/src
 ```
 
-`<input>` can be the game folder, the game's `.exe`, an APK, XAPK, APKS or AAB, an IPA, or the IL2CPP binary
-itself (`GameAssembly.dll`, `libil2cpp.so` or `UnityFramework`). Rewind finds the metadata and the binary on
-its own.
+This creates:
+- `out/my-game/GAP-SUMMARY.md` & `gap-bundle.json` (grouped shared native targets + disassembly slices + fix recipes)
+- `out/my-game/RECOVERY-MAP.md` & `recovery-map.json` (P0–P3 roadmap, `"Can it work without it?"` verdicts, blast radius, and C# marker audit)
 
-Options:
-
-| Option | What it does |
-| --- | --- |
-| `-o`, `--out <dir>` | where to write the output (default `./rewind-out`) |
-| `--assembly <name>` | only decompile this assembly; repeat it for more than one |
-| `--no-source` | write the rebuilt assemblies only, skip the C# |
-| `--csharp <version>` | write source for an older C# version. Unity's own compiler is C# 9 (Unity 2021.2 and later), so source that is to go back into a Unity project needs `--csharp 9` |
-| `--state-machines` | show iterators and async methods as the classes the compiler made of them, instead of `yield return` and `await` |
-| `--sanitize-names` | in the source, write every name that isn't a legal C# identifier as a legal one, and list them in `name-map.tsv` (see below) |
-| `--signatures <path>` | the signature file or folder to use for recognizing runtime functions, or `none` to use no library at all |
-| `--threads <n>` | how many threads recover method bodies (default: one per processor, or the `REWIND_THREADS` environment variable). The output is the same for any number |
-| `--metadata <file>`, `--binary <file>` | use these files instead of searching for them |
-| `--abi <name>` | which Android ABI to use from a package (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) |
-| `--unity <version>` | the Unity version, if Rewind can't work it out (for example `2022.3.33f1`) |
-| `-v`, `--verbose` | print more progress details |
-
-Running `rewind` with no arguments prints the same list.
-
-## What you get
-
-`decompile` writes:
-
-| Path | What's in it |
-| --- | --- |
-| `assemblies/` | one .NET assembly per original assembly, with every type, member and attribute, and the method bodies Rewind recovered. Each has the original's name, version and public key (`mscorlib, Version=4.0.0.0, PublicKeyToken=b77a5c561934e089`), so what refers to the original finds it; it is not signed |
-| `src/<Assembly>/` | C# source, one file per top-level type, and `__Rewind.cs` (the markers described below) |
-| `recovery-report.tsv` | every method that wasn't fully recovered, and the reason |
-| `name-map.tsv` | only with `--sanitize-names`: each name that was written differently, and what it was written as |
-
-When Rewind can't fully work out part of a method, it doesn't guess. That part shows up as a call to
-`__Rewind.Opaque<T>("...")` or `__Rewind.Effect("...")`, and the method starts with a `__Rewind.Note("...")`
-that says what's missing. That way the gaps are easy to spot. Two more markers keep such code C# that
-compiles: `__Rewind.Reference<T>(number)` where a value whose type wasn't found is used as an object, and
-`ref T place = ref __Rewind.Unset<T>.Value` where a `ref` variable gets its place later, on more than one way
-(C# can't declare one without a place). The markers are a small class in each rebuilt assembly, written to
-`__Rewind.cs` with the rest of the source.
-
-Rewind keeps every name exactly as the game's metadata has it. Some of those names can't be written in C#: the
-ones the C# compiler makes up for what it generates (`<>1__state`, `<Count>k__BackingField`), and whatever a
-renaming tool turned a game's names into. Source with such names reads, but doesn't compile. `--sanitize-names`
-("Legal C# names" in the app) writes them as legal identifiers in the source:
-
-- a compiler-made name keeps what it says (`<interval>5__2` becomes `interval__5__2`, `<>1__state` becomes
-  `__1__state`);
-- a name with nothing legal in it becomes a placeholder that says what it names and carries a hash of the old
-  name (`Type_3fa94c1b07`, `Method_…`, `field_…`).
-
-The new name depends on the old name alone, so the same name gets the same new name in every file, every run and
-every version of a game that keeps it, and everything that goes by name in C# still fits together (an override
-and what it overrides, an interface's method and its implementation). Names that are already legal aren't
-touched. Only the source changes: the rebuilt assemblies keep the original names, and so does everything in a
-game's data that refers to code by name (serialized fields, methods called by name), which `name-map.tsv` is
-there to help with. It doesn't bring original names back; where a tool removed them, they're gone.
-
-## How it works
-
-Roughly, in order:
-
-1. **Reading the files.** Rewind parses the native binary (PE, ELF or Mach-O) and `global-metadata.dat`
-   (metadata versions 24 to 39). It finds IL2CPP's registration tables by their structure, because shipped
-   builds have no symbols to look them up by.
-2. **Rebuilding the types.** The whole type system is rebuilt as real .NET assemblies with Mono.Cecil.
-3. **Recognizing runtime functions.** Game code calls into the IL2CPP runtime all the time, and none of those
-   functions have names in a shipped build. Rewind identifies them with a signature library. It uses
-   position-independent fingerprints (which follow calls into other functions only as far as needed to be
-   unique), the binary's own exported API names, a similarity sketch for builds that differ slightly, and
-   jump thunks. A few functions that nearly every method needs are also found without any library, by the part
-   they play in the game's code: the function a failed null check calls, the one a failed bounds check calls,
-   the metadata initializer and, on x64, the object allocator.
-4. **Lifting and cleaning up.** Each method's x64 or ARM64 machine code is lifted to SSA form, the same IR for
-   both, and the calling convention (Win64 or AAPCS64) says where each argument and result is. Then Rewind removes the
-   things IL2CPP added that weren't in the C#: metadata and class initialization, write barriers, and the
-   null, bounds and cast checks that IL does implicitly. It also undoes some of the compiler's work on loops,
-   like 64-bit copies of 32-bit variables, duplicated counters and pointers walking over arrays.
-5. **Translating.** What's left becomes typed managed operations (fields, array elements, calls, allocations)
-   checked against the type model. When several methods share one compiled body, Rewind picks the right one
-   from the argument and receiver types.
-6. **Writing C#.** The result is emitted as IL into the rebuilt assemblies, and ICSharpCode.Decompiler turns
-   it into C#.
-
-## How well it works
-
-All of these numbers come from test games built specifically for checking Rewind (one real Android game, under
-"Android (ARM64)", is the exception). With those, the original C# source, the IL, the generated C++ and the
-debug symbols are all there to compare against.
-
-| What was checked | Result |
-| --- | --- |
-| Method addresses against debug symbols | 39,257 of 39,257 (Windows x64, v39), 34,680 of 34,680 (Android ARM64, v39), 10,229 of 10,229 (Android, v31.1) |
-| Rebuilt assemblies against the originals | identical type, field and method tokens and signatures; 43,141 of 43,141 overrides; 133,358 of 133,358 attributes |
-| Runtime function identification | no wrong identifications in 5 build configurations, including 2 the library wasn't built from |
-| Behavior of recovered code | 163 of 179 comparable test methods behave exactly like the original on up to 60 inputs each (the 6000.3.12f1 test project, Windows x64; 162 for the Android ARM64 build) |
-
-The behavior check is `rewind-lab diff-exec`. It loads the original assembly and the rebuilt one side by side,
-calls the same static methods with the same inputs, and compares the results, any exceptions and any changes
-to the arguments.
-
-### Unity versions
-
-One test project was built for Windows x64 with six Unity versions, and each Release build was decompiled
-with the signature library for its version. A body counts as complete when all of it was recovered, with no
-gap marked.
-
-| Unity version | Metadata | Method addresses against debug symbols | Complete bodies, the project's own assembly | Complete bodies, whole game |
-| --- | --- | --- | --- | --- |
-| 2020.3.49f1 | v27.1 | 106,376 of 106,376 | 508 of 514 (98.8%) | 92,767 of 95,857 (96.8%) |
-| 2021.3.45f2 | v31 | 117,312 of 117,312 | 506 of 514 (98.4%) | 101,340 of 105,241 (96.3%) |
-| 2022.3.62f3 | v31.1 | 125,112 of 125,112 | 508 of 516 (98.4%) | 108,634 of 112,687 (96.4%) |
-| 6000.0.85f2 | v31.1 | 136,870 of 136,870 | 506 of 514 (98.4%) | 117,935 of 123,449 (95.5%) |
-| 6000.2.9f1 | v31.1 | 138,340 of 138,340 | 508 of 516 (98.4%) | 119,243 of 124,794 (95.6%) |
-| 6000.3.12f1 | v39 | 146,603 of 146,603 | 508 of 516 (98.4%) | 126,158 of 132,027 (95.6%) |
-
-The whole game includes Unity's and .NET's own class libraries, which is most of the code.
-
-The libraries for 2020.3 to 6000.2 were each built from the project's Release build, Master build and
-Release build without incremental garbage collection, and, from 2021.3 on, a Release build optimized for
-size. One more configuration of each version was kept out of its library and used to check it against the
-debug symbols (a Master build optimized for size; for 2020.3, a Master build without incremental garbage
-collection). The 6000.3.12f1 library is an earlier one, built from another project, so both of this
-project's builds were new to it. None of the six libraries made a wrong identification on a build it wasn't
-built from.
-
-Bodies in those held-out builds are a different matter: Master builds recover fewer. 85.6% to 86.3% of the
-whole game is complete in the five Master builds optimized for size, and 86.6% in the 2020.3 one.
-
-The behavior check gives the same picture on every version. On 6000.3.12f1, 163 of the project's 179
-comparable methods behave exactly like the original, and the other versions are within three methods of
-that (161 to 166 of 178 or 179). The methods that differ are mostly the same ones on every version. Some
-return objects that are never equal between two runs (iterators, delegates) and some run into the time
-limit. The rest are real differences: exception handling, generic code, async methods and a few array and
-string methods.
-
-Without a library for its own version, a game is read with whichever other library recognizes most of its
-runtime. Taking each game's own library away left 76.2% of the 2020.3.49f1 game complete instead of 96.8%,
-92.1% instead of 96.3% for 2021.3.45f2 and 94.7% instead of 96.4% for 2022.3.62f3. For the three Unity 6
-versions it made next to no difference (8 methods at most).
-
-### Android (ARM64)
-
-The 6000.3.12f1 test project was also built for Android (ARM64, Release) and decompiled from its APK with the
-library `unity-6000.3.12f1-android-arm64.sig`. That library was made from this same build's symbols, so these
-numbers don't say how well it recognizes the runtime of other Android builds. A second Android library, for
-6000.1.17f1, was made the same way from that version's builds of the project (Release and Master). Each of the
-two libraries, applied to the other version's build, made no wrong identification; it recognized 147 of 184 and
-149 of 185 functions there.
-
-| What was checked | Android ARM64 | The same project for Windows x64 |
-| --- | --- | --- |
-| Complete bodies, the project's own assembly | 502 of 516 (97.3%) | 508 of 516 (98.4%) |
-| Complete bodies, whole game | 124,313 of 130,615 (95.2%) | 126,158 of 132,027 (95.6%) |
-| Behavior check: comparable methods that behave exactly like the original | 162 of 179 | 163 of 179 |
-
-Most of what is left on ARM64 the x64 build has as well (fully shared generic code, code inlined from other
-classes). On top of that come stack buffers handed around as pointers, small private copies of methods that refer
-to nothing of their own (so nothing tells which method they copy), and calls whose object clang stopped passing
-because the method never reads it.
-
-A real game shows what happens without a library that fits. An Android ARM64 game, decompiled with its
-developer's permission and called "Generic Game" here, was built with a Unity version Rewind had no Android
-library for when this was measured. The 6000.3.12f1 library recognized most of its runtime, but not two functions that nearly every
-method calls: the one a failed bounds check calls, and the metadata initializer. With those two unknown, 140,699
-of the 162,306 bodies in the game's own assembly came out complete (86.7%). Rewind now finds both by the way the
-game's code uses them, and 154,977 are complete (95.5%). On the test builds, where a library names these
-functions, finding them by their use picks the same ones. Most of what is still open in that game is SIMD code,
-calls to runtime functions the library didn't recognize, and data read from fixed addresses.
-
-## What it can't do yet
-
-- ARM64 (Android) bodies come out a little less complete than x64 ones so far (the numbers are under "Android
-  (ARM64)" above). On ARM64, some SIMD instructions and stack buffers handed around as pointers are marked as
-  gaps. 32-bit ARM and x86 builds, and x64 builds for systems other than Windows, get complete types and
-  signatures but placeholder bodies.
-- Generic methods, and methods of generic types, are recovered from the code their instantiations over
-  reference types share. A definition that is only compiled for value types still gets a placeholder body.
-  Where the shared code doesn't say which instantiation a call is to, the call is marked as a gap.
-- `try`/`catch`/`finally` blocks are rebuilt, but not always. When a value is kept in a register across a
-  caught exception, or the end of a `catch` can't be found, the method is flagged.
-- Structs copied in 8- or 16-byte pieces, and structs kept on the stack, often aren't resolved to their
-  fields yet. In real games this is the most common kind of gap.
-- Inlined code is folded back into a call where Rewind finds the method it came from: field accessors,
-  constructors, small methods such as `list.Add(x)`, a call of an iterator method. That doesn't always work.
-  What is left uses the other class's private members directly: it reads correctly, but it doesn't compile, and
-  the rebuilt assembly fails at that spot when run.
-- Signature libraries come with Rewind for the six Unity versions in the table above for Windows x64, and
-  for 6000.1.17f1 and 6000.3.12f1 for Android ARM64. A game built with another version is read with whichever library
-  recognizes most of its runtime, helped by the few functions Rewind finds by their use, and fewer bodies come
-  out complete the further apart the versions are (the numbers are under the table). The best result needs a
-  library built for the game's exact version (see below).
-- A library used on another Unity version than its own can also get a function wrong. Each of the six
-  libraries was tried on the other five versions' test games: 29 of the 30 pairings had no wrong
-  identification, and one had a single wrong one (the 6000.3.12f1 library on the 2020.3.49f1 game).
-- Builds made with the Master compiler configuration come out worse than Release builds. Of the 6000.2.9f1
-  test game's bodies, 85.6% are complete for a Master build optimized for size (86.9% for a plain Master
-  build), against 95.6% for a Release build and 93.0% for a Release build optimized for size.
-- Code generated by Unity 2020.3 leaves a `finally` block by a number it keeps on the stack. In large
-  methods with several `try` blocks Rewind often can't follow that, and those methods are marked as gaps.
-- Metadata versions other than 27.1, 31, 31.1 and 39 are written from the format's history but haven't been
-  tested. Unity 6.5 and later (metadata v104 and up) isn't supported. Mach-O input hasn't been tested either.
-
-## Supporting another Unity version
-
-Rewind names the runtime functions a game's code calls most without any library: by the API names the binary
-exports, and by the part each function plays in the game's own code (what it is handed, what is done with what
-it returns, what test leads to the call). That is what it falls back on for everything a library doesn't name,
-and with `--signatures none` it uses nothing else. Without any library, 458 of the Windows test project's 516
-bodies come out complete (508 with its library), 466 of the Android one's (502 with), and 89.6% of the real
-Android game's own assembly (95.5% with). On the 25 test builds that have a library, no function was named
-differently from what the library says. A library still gives the best result, because it also names the
-functions that are called too rarely, or in too many forms, to be told by their use.
-
-Rewind works best with a signature library for the exact Unity version a game was built with. It comes with
-libraries for 2020.3.49f1, 2021.3.45f2, 2022.3.62f3, 6000.0.85f2, 6000.2.9f1 and 6000.3.12f1 (Windows x64),
-and for 6000.1.17f1 and 6000.3.12f1 (Android ARM64). For any other version it tries every library it has, nearest version first, and uses the one that recognizes
-the most kinds of runtime function. To make a library for another version:
-
-1. Install that Unity version and build any project with IL2CPP for Windows x64. Keep the
-   `<Game>_BackUpThisFolder_ButDontShipItWithYourGame` folder the build creates, because `GameAssembly.pdb`
-   is in it.
-2. Dump the PDB's public symbols to a `symbols.tsv`, one per line: the RVA in hex, `1` if it's a function or
-   `0` if not, and the name, separated by tabs. (The script used for this, `pdbsyms.py`, isn't in this repo
-   yet.)
-3. Build the library:
-
-```
-rewind-lab sig-build signatures/unity-<version>-windows-x64.sig <build folder> symbols.tsv [<build2> <symbols2> ...]
+### 4. Compare Two Builds for Regressions & Speed
+```powershell
+python scripts/compare-bench.py out/base out/new --base-log base.log --new-log new.log --top 15
 ```
 
-You can put several build configurations of the same version into one library. The more you include, the
-more games built with that version Rewind recognizes exactly.
+See [docs/RECOVERY-WORKFLOW.md](docs/RECOVERY-WORKFLOW.md) for the full human/LLM restoration workflow and [docs/ARCHITECTURE-AND-ROADMAP.md](docs/ARCHITECTURE-AND-ROADMAP.md) for architectural notes, known walls, and next ideas.
 
-For Android ARM64, build an APK with IL2CPP for ARM64 instead and use the unstripped library Unity leaves in
-`Library/Bee/artifacts/Android/il2cppOutput/build/arm64-v8a/` (`libil2cpp.sym.so` or `libil2cpp.dbg.so`): dump
-its ELF symbol table into the same `symbols.tsv` format and pass the APK as the build. Name the library
-`unity-<version>-android-arm64.sig`.
+---
 
-`rewind-lab` is the development tool in `src/Rewind.Lab`. After building, it's at
-`src/Rewind.Lab/bin/Release/net10.0/rewind-lab.dll`.
+## Common CLI Options
 
-## What's in the repo
+| Option | Purpose |
+|---|---|
+| `-o, --out <dir>` | Output directory (default: `./rewind-out`) |
+| `--assembly <name>` | Recover only this assembly (repeatable; default: all) |
+| `--no-source` | Rebuild `.dll` assemblies only, skip C# generation |
+| `--csharp <version>` | Target C# language version (`9` for Unity 2021.2+) |
+| `--sanitize-names` | Convert illegal metadata identifiers into stable C# identifiers (`name-map.tsv`) |
+| `--state-machines` | Emit compiler-generated async/iterator state machines instead of `await` / `yield return` |
+| `--signatures <path>` | Explicit `.sig` file/folder, or `none` |
+| `--unity <version>` | Override detected Unity version (e.g. `6000.3.22f1`) |
+| `--threads <n>` | Worker threads (output is deterministic for any count) |
+| `-v, --verbose` | Print detailed progress |
 
-| Path | What's in it |
-| --- | --- |
-| `src/Rewind.Core` | binary and metadata readers, and the type model |
-| `src/Rewind.Analysis` | the lifter, IR, cleanup passes, recovery to typed operations and signature matching |
-| `src/Rewind.Output` | assembly rebuilding, IL emission, C# output and `dump.cs` |
-| `src/Rewind.Cli` | the `rewind` command |
-| `src/Rewind.Gui` | the desktop app (WPF): Material 3 Expressive controls, the updater, and Google Sans and Google Sans Code |
-| `src/Rewind.Lab` | `rewind-lab`, commands for measuring things during development (`hir-stats`, `diff-exec`, `sig-apply` and more) |
-| `installer/` | `pack.ps1`, which builds the installer, and the version number |
-| `.github/workflows/` | the release workflow |
-| `signatures/` | signature libraries |
-| `assets/` | the logo and banner, in light and dark versions (SVG and PNG), the app icon and the screenshots |
+---
 
-The test games and their ground truth are kept separately and aren't included.
+## Bundled Signature Libraries (`signatures/`)
 
-## License
+- **Windows x64 (6):** `2020.3.49f1`, `2021.3.45f2`, `2022.3.62f3`, `6000.0.85f2`, `6000.2.9f1`, `6000.3.12f1`
+- **Android ARM64 (2):** `6000.1.17f1`, `6000.3.12f1`
 
-Rewind is licensed under the [Apache License 2.0](LICENSE). You're free to use it, fork it and change it. If
-you share it or a modified version, keep the [NOTICE](NOTICE) file so the original project gets credit, and
-mark the files you changed.
+Unity 2018/2019 signatures and Unity 6.5+ (metadata v104+) are not currently bundled.
 
-The libraries and fonts Rewind is built with keep their own licenses; they're listed in
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+---
+
+## Honest Limitations
+
+- **Remaining ARM64 gaps (~1.6–4% depending on assembly):** primarily reused async stack slots (`Frame value used as data`), untyped base loads/stores, multi-entry or cross-handler EH edges, shared unidentified native helpers, and packed `Nullable<T>` / closure structs held in a single GPR.
+- **Speed vs upstream:** deep proof passes make `mobwind` ~2× slower than W3 on large async-heavy assemblies (`1,008 s` vs `469 s` on `TrueLoop.Game`), though comparable on library code (`61 s` on `Newtonsoft.Json`).
+- **Master / size-optimized builds** recover noticeably fewer bodies than Release builds (inline/outlined code).
+- **Test-suite footprint:** `tests/` contains 260 inherited/new `.csproj` projects; a small core smoke subset is run during active development (see [docs/ARCHITECTURE-AND-ROADMAP.md](docs/ARCHITECTURE-AND-ROADMAP.md)).
+
+---
+
+## Repository Layout
+
+| Path | Contents |
+|---|---|
+| `src/Rewind.Core` | Binary readers (PE/ELF/Mach-O), metadata parser, type model, `FunctionRangeIndex` |
+| `src/Rewind.Analysis` | x64/ARM64 lifters, SSA IR, cleanup passes, HIR recovery, runtime shape matchers |
+| `src/Rewind.Output` | Mono.Cecil assembly rebuilder, IL emitter, C# export (`ICSharpCode.Decompiler`), `dump.cs` |
+| `src/Rewind.Cli` | `rewind` CLI (`info`, `dump`, `decompile`, `source`) |
+| `src/Rewind.Gui` | Windows WPF desktop app |
+| `src/Rewind.Lab` | Development tool (`hir`, `ir`, `norm`, `lift`, `diff-exec`, `sig-build`) |
+| `scripts/` | `compare-bench.py`, `build-gap-bundle.py`, `build-recovery-map.py` |
+| `signatures/` | Runtime helper signature libraries |
+| `docs/` | Recovery workflow, architecture notes, roadmap |
+| `tests/` | Unit & smoke test suites |
+
+---
+
+## License & Attribution
+
+Licensed under the [Apache License 2.0](LICENSE).
+
+`mobwind` is derived from:
+- [ratman-bit/Rewind-IL2CPP-Decompiler](https://github.com/ratman-bit/Rewind-IL2CPP-Decompiler) (upstream original project — Copyright 2026 ratman-bit; see [NOTICE](NOTICE))
+- `kudeed/Rewind-IL2CPP` (intermediate fork at `5e2c3c39`)
+
+Third-party libraries and fonts retain their original licenses in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
