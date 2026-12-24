@@ -62,6 +62,43 @@ public sealed partial class ProgramAnalysis
         address == 0 ? null : _arm64GenericFieldGetters.GetOrAdd(address,
             at => Arm64GenericFieldGetterShape.Recognize(this, at));
 
+    private Dictionary<TypeDef, TypeDef[]>? _staticFirstParamOwners;
+    private readonly object _staticFirstParamLock = new();
+
+    /// <summary>
+    /// Non-generic static classes declaring at least one non-generic static method whose first parameter
+    /// has definition <paramref name="firstParam"/> (e.g. C# extension-method containers).
+    /// Nomination only: callers must still prove complete ordered body identity via <see cref="IsCopyOf"/>.
+    /// </summary>
+    public IReadOnlyList<TypeDef> StaticOwnersForFirstParam(TypeDef firstParam)
+    {
+        if (_staticFirstParamOwners == null)
+        {
+            lock (_staticFirstParamLock)
+            {
+                if (_staticFirstParamOwners == null)
+                {
+                    var map = new Dictionary<TypeDef, HashSet<TypeDef>>();
+                    foreach (TypeDef type in Model.Types)
+                    {
+                        if (!type.IsAbstract || !type.IsSealed || type.GenericParameters.Length != 0) continue;
+                        foreach (MethodDef method in type.Methods)
+                        {
+                            if (!method.IsStatic || method.IsConstructor || method.GenericParameters.Length != 0 ||
+                                method.Parameters.Length == 0 || method.Address == 0) continue;
+                            TypeSig p0 = method.Parameters[0].Type is ByRefSig br ? br.ElementType : method.Parameters[0].Type;
+                            if (p0.Definition is not { GenericParameters.Length: 0 } def) continue;
+                            if (!map.TryGetValue(def, out HashSet<TypeDef>? owners)) map[def] = owners = [];
+                            owners.Add(type);
+                        }
+                    }
+                    _staticFirstParamOwners = map.ToDictionary(kv => kv.Key, kv => kv.Value.ToArray());
+                }
+            }
+        }
+        return _staticFirstParamOwners.TryGetValue(firstParam, out TypeDef[]? result) ? result : [];
+    }
+
     public Arm64InterfaceInvoker? Arm64InterfaceInvokerAt(ulong address) =>
         address == 0 ? null : _arm64InterfaceInvokers.GetOrAdd(address,
             at => Arm64InterfaceInvoker.Recognize(this, at));

@@ -52,6 +52,11 @@ public sealed partial class HirBuilder
             };
             if (receiver is { ContainsGenericParameter: false, Definition: { } declaration } &&
                 declaration.GenericParameters.Length == 0 && !Chain(declaration, receiverTypes)) return null;
+            // Nominate non-generic static classes (such as C# extension containers) whose static
+            // methods take the first argument's type. Body verification still decides identity.
+            if (receiver is { ContainsGenericParameter: false, Definition: { GenericParameters.Length: 0 } extParam })
+                foreach (TypeDef extOwner in _p.StaticOwnersForFirstParam(extParam))
+                    if (staticOwners.Count < 48) staticOwners.Add(extOwner);
             // A static helper declared on a container can take ref container.field. Its first
             // argument names the field's type (possibly a closed generic), not that declaration.
             // The exact managed storage supplies another owner to nominate; it supplies no alias.
