@@ -15,19 +15,24 @@ When Unity builds a game with IL2CPP, it translates C# to C++, compiles that to 
 
 ---
 
-## Representative Benchmarks (Android ARM64, Metadata v31.1 & v39)
+## Representative Benchmarks (Android ARM64, Metadata v29–v39)
 
-Measured across **three distinct production Unity IL2CPP Android ARM64 builds** (Unity `6000.0.82f1` `v31.1`, `6000.3.12f1` `v39`, and `6000.3.22f1` `v39`):
+Measured across **eight production Unity IL2CPP Android ARM64 builds** (metadata `v29`, `v29.1`, `v31.1`, and `v39`):
 
-| Target | Upstream | `kudeed` (`5e2c3c39`) | **`mobwind`** | Notes |
+| Target | Upstream (`080ff4c`) | `kudeed` (`5e2c3c39`) | **`mobwind`** | Notes |
 |---|---:|---:|---:|---|
-| Unity 6000.3.22f1 primary game (`24,016` bodies) | 80.93% (`19,437`) | 92.57% (`22,232`) | **98.48% (`23,652`)** | **2** stubs, **0** build warnings |
-| Unity 6000.0.82f1 (`v31.1`) `Assembly-CSharp` (`16,180` bodies) | 95.45% (`15,444`)* | 98.08% (`15,869`)* | **99.04% (`16,025`)** | **5** stubs (down from `13`), `331/442` generics |
-| Unity 6000.3.12f1 (`v39`) networking package (`2,434` bodies) | 94.62% (`2,303`) | 97.29% (`2,368`) | **100.00% (`2,434`)** | **0** gaps, **0** stubs, `-78%` `goto`s |
-| Unity 6000.3.12f1 (`v39`) `DOTween` (`703` bodies) | 96.73% (`680`)* | 95.45% (`671`)* | **98.29% (`691`)** | **0** stubs |
-| Unity 6000.0.82f1 (`v31.1`) `EasySave3` (`1,135` bodies) | 88.46% (`1,004`)* | 94.98% (`1,078`)* | **97.97% (`1,112`)** | **`181/243` generics** (vs `100` `kudeed`) |
-| Unity 6000.3.22f1 framework (`11,222` bodies) | — | — | **97.62% (`10,955`)** | 0 regressions, **153 / 211** generics |
-| Unity 6000.3.22f1 `Newtonsoft.Json` (`3,735` bodies) | — | — | **96.04% (`3,587`)** | **+93** vs early fork, **+12** generics |
+| Unity 6000.3.22f1 (`v39`) primary game (`24,016`) | 80.93% (`19,437`) | 92.57% (`22,232`) | **98.48% (`23,652`)** | **2** stubs, **0** build warnings |
+| Unity 6000.0.82f1 (`v31.1`) `Assembly-CSharp` (`16,180`) | 95.45% (`15,444`)* | 98.08% (`15,869`)* | **99.07% (`16,029`)** | **1** stub (down from `13`), `331/442` generics |
+| Metadata `v31.1` runner `Assembly-CSharp` (`7,656`) | 85.08% (`6,514`)* | 94.25% (`7,216`)* | **98.93% (`7,574`)** | **`+4.68%`** vs `kudeed`, **0** stubs |
+| Metadata `v31.1` action `Assembly-CSharp` (`5,800`) | 68.41% (`3,968`)* | 96.93% (`5,622`)* | **98.52% (`5,714`)** | **`+1.59%`** vs `kudeed`, **0** stubs |
+| Metadata `v31.1` arcade `Assembly-CSharp` (`1,291`) | 93.73% (`1,210`)* | 97.37% (`1,257`)* | **98.68% (`1,274`)** | **`+1.31%`** vs `kudeed`, **0** stubs |
+| Metadata `v29.1` physics `Assembly-CSharp` (`5,585`) | 91.12% (`5,089`)* | 97.94% (`5,470`)* | **98.12% (`5,480`)** | **1** stub, `0` decompiler Roslyn errors |
+| Metadata `v29` runner `Assembly-CSharp` (`10,492`) | 51.40% (`5,393`)* | 90.45% (`9,490`)* | **90.88% (`9,535`)** | **1** stub (down from **`57`** `kudeed`!) |
+| Unity 6000.3.12f1 (`v39`) networking package (`2,434`) | 94.62% (`2,303`) | 97.29% (`2,368`) | **100.00% (`2,434`)** | **0** gaps, **0** stubs, `-78%` `goto`s |
+| Unity 6000.3.12f1 (`v39`) `DOTween` (`703`) | 96.73% (`680`)* | 95.45% (`671`)* | **98.29% (`691`)** | **0** stubs |
+| Unity 6000.0.82f1 (`v31.1`) `EasySave3` (`1,135`) | 88.46% (`1,004`)* | 94.98% (`1,078`)* | **97.97% (`1,112`)** | **`181/243` generics** (vs `100` `kudeed`) |
+| Unity 6000.3.22f1 framework (`11,222`) | — | — | **97.62% (`10,955`)** | 0 regressions, **153 / 211** generics |
+| Unity 6000.3.22f1 `Newtonsoft.Json` (`3,735`) | — | — | **96.04% (`3,587`)** | **+93** vs early fork, **+12** generics |
 
 *\*Upstream (`080ff4c`) and `kudeed` (`5e2c3c39`) hit an unhandled Windows `IOException` during C# export on those runs; `mobwind` exited `0` cleanly on every target.*
 
@@ -51,7 +56,7 @@ Measured across **three distinct production Unity IL2CPP Android ARM64 builds** 
   - `SimplifyGotos` removes redundant `goto` chains, fallthrough jumps, dead labels, empty `else { }` blocks, inverts simple forward-skip guards (`if (c) { goto L; } body; L:`), and inlines safe 1- and 2-statement terminators within matching EH, loop, and variable scopes.
   - `CSharp9Fixes` rewrites tuple-syntax object initializers (`new (T1, T2) { ... }`) to `global::System.ValueTuple<...>` and normalizes nullable type targets inside `__ldftn(...)` diagnostics.
   - `RefLocals` initializes multi-branch `ref` locals, rewrites invalid `(T)(ref x)` casts via `Unsafe.AsPointer` (`CS1525`), and strips stale default arguments before required parameters on compiler-generated local functions (`CS1737`).
-  - `BodyEmitter.ReceiverCompanions` isolates synthetic helpers referencing private/protected nested types into a `NestedPrivate` holder (`CS0050` / `CS0051`).
+- **ARM64 Atomic & Receiver-Elided Recovery:** Recognizes inline 13-instruction ARM64 LL/SC `Interlocked.CompareExchange<T>` (`Arm64CompareExchangeShape.IsInlineLlScAtomic`) and reference CAS variants anchored to any GC dirty-bitmap table offset (`Arm64MarkOnlyWriteBarrierShape.MatchesAnyTableOffset` without downgrading existing `WriteBarrier` elision). Receiver-elided companion helpers (`BodyEmitter.ReceiverCompanions`) preserve recovered bodies honestly (retaining any `__Rewind` markers inside the companion) instead of collapsing callers into empty `throw null;` stubs.
   - `SourceFloatBoundaries.Dispose` handles transient Windows reader locks cleanly after export.
 - **Offline Recovery & Unity Tooling (`scripts/`):**
   - `compare-bench.py` — benchmark, regression, and wall-time comparator.

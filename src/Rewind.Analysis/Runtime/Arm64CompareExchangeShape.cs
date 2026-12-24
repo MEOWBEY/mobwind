@@ -59,9 +59,33 @@ public static class Arm64CompareExchangeShape
 
     public static bool Matches(NativeImage image, ulong start)
     {
-        if (image.Arch != CpuArch.Arm64 || image.SectionAt(start)?.IsExecutable != true ||
-            !image.TrySpan(start,40,out var body) || !TryGetAtomicTarget(body,start,out ulong target) ||
-            image.SectionAt(target)?.IsExecutable != true || !image.TrySpan(target,52,out var atomic)) return false;
-        return IsOutlinedAtomic(atomic);
+        if (image.Arch != CpuArch.Arm64 || image.SectionAt(start)?.IsExecutable != true) return false;
+        if (image.TrySpan(start, 40, out var body) && TryGetAtomicTarget(body, start, out ulong target) &&
+            image.SectionAt(target)?.IsExecutable == true && image.TrySpan(target, 52, out var atomic) &&
+            IsOutlinedAtomic(atomic))
+            return true;
+        return image.TrySpan(start, 52, out var inlineBody) && IsInlineLlScAtomic(inlineBody);
+    }
+
+    /// <summary>
+    /// Complete 13-instruction inline ARM64 LL/SC acquire/release CAS8 loop with no write barrier:
+    /// (location x0, value x1, comparand x2) -&gt; old value x0.
+    /// </summary>
+    public static bool IsInlineLlScAtomic(ReadOnlySpan<byte> body)
+    {
+        if (body.Length < 52) return false;
+        return Word(body, 0) == 0xC85FFC08u &&  // ldaxr x8, [x0]
+               Word(body, 1) == 0xEB02011Fu &&  // cmp   x8, x2
+               Word(body, 2) == 0x540000A1u &&  // b.ne  +20 (clrex)
+               Word(body, 3) == 0xC809FC01u &&  // stlxr w9, x1, [x0]
+               Word(body, 4) == 0x35FFFF89u &&  // cbnz  w9, -16 (retry)
+               Word(body, 5) == 0x52800029u &&  // mov   w9, #1
+               Word(body, 6) == 0x14000003u &&  // b     +12 (dmb)
+               Word(body, 7) == 0xD5033F5Fu &&  // clrex
+               Word(body, 8) == 0x2A1F03E9u &&  // mov   w9, wzr
+               Word(body, 9) == 0xD5033BBFu &&  // dmb   ish
+               Word(body, 10) == 0x7100013Fu && // cmp   w9, #0
+               Word(body, 11) == 0x9A881040u && // csel  x0, x2, x8, ne
+               Word(body, 12) == 0xD65F03C0u;   // ret
     }
 }

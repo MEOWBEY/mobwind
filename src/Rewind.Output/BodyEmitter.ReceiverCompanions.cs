@@ -50,8 +50,9 @@ public sealed partial class BodyEmitter
             method.DeclaringType.IsGenericDefinition || _model.Image is not ElfImage image || image.Arch != CpuArch.Arm64)
             throw new CannotEmit("receiver-elided call requires an original ARM64 nonvirtual instance body: " + method.FullName);
         HMethod? body = OriginalRecoveredBody(method);
-        if (body == null || body.Problems.Count != 0 || !ReferenceEquals(body.Method, method))
-            throw new CannotEmit("receiver-elided call requires the clean independently recovered original nonvirtual body: " + method.FullName);
+        if (body == null || !ReferenceEquals(body.Method, method))
+            throw new CannotEmit("receiver-elided call requires the independently recovered original nonvirtual body: " + method.FullName);
+        bool bodyHasGaps = body.Problems.Count != 0;
         var ranges = image.FunctionTable.Where(r => r.Start == method.Address).ToArray();
         _receiverCompanionAbi ??= CallingConvention.Of(_model, new LayoutCalculator(_model));
         if (ranges.Length != 1 || ranges[0].Chained)
@@ -106,7 +107,7 @@ public sealed partial class BodyEmitter
         {
             string? error = EmitTo(method, body, companion);
             if (error != null) throw new CannotEmit("receiver-elided original body cannot be emitted: " + method.FullName + ": " + error);
-            if (companion.Body.Instructions.Any(i => i.Operand is MethodReference called && called.DeclaringType.Name == "__Rewind"))
+            if (!bodyHasGaps && companion.Body.Instructions.Any(i => i.Operand is MethodReference called && called.DeclaringType.Name == "__Rewind"))
                 throw new CannotEmit("receiver-elided original body still contains a recovery marker: " + method.FullName);
             return from.ImportReference(companion);
         }

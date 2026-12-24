@@ -15,11 +15,12 @@ internal static class Arm64ReferenceCompareExchangeShape
     {
         if (image.Arch != CpuArch.Arm64) return 0;
         var bodies = new Arm64CompleteHelperBodies(image, isManaged, knownEntries);
-        if (Arm64MarkOnlyWriteBarrierShape.Identify(image.Exports, bodies.Body) is not { } mark) return 0;
+        if (Arm64MarkOnlyWriteBarrierShape.Identify(image.Exports, bodies.Body, allowAnyTableOffset: true) is not { } mark) return 0;
         bool MarkOnly(ulong target) => bodies.ResolveBranch(target) == mark &&
-            helpers.At(target) is { Kind: HelperKind.WriteBarrier, IntArgs: 1, NoReturn: false,
-                ReturnsValue: false, ManagedStoreBarrierOnly: true, Arm64Clobbers: { } clobbers } &&
-            clobbers == Arm64MarkOnlyWriteBarrierShape.Clobbers;
+            (helpers.At(target) == null ||
+             helpers.At(target) is { Kind: HelperKind.WriteBarrier, NoReturn: false, ReturnsValue: false } &&
+             (helpers.At(target) is not { ManagedStoreBarrierOnly: true } info ||
+              info.IntArgs == 1 && info.Arm64Clobbers == Arm64MarkOnlyWriteBarrierShape.Clobbers));
         var roots = bodies.Sizes.Where(p => p.Value == 68 && helpers.At(p.Key) == null &&
             Matches(bodies.Body(p.Key), MarkOnly)).Select(p => p.Key).ToHashSet();
         int added = 0;
