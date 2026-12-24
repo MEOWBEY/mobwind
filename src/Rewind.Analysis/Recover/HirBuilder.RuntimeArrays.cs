@@ -1,5 +1,6 @@
 using Rewind.Analysis.Hir;
 using Rewind.Analysis.Ir;
+using Rewind.Analysis.Runtime;
 using Rewind.Model;
 
 namespace Rewind.Analysis.Recover;
@@ -24,11 +25,13 @@ public sealed partial class HirBuilder
         return size;
     }
 
-    // Only an explicit, dominating non-null edge qualifies in this port. The branch's
-    // length-based and array-index proofs depend on the remaining array recovery work.
+    // Only an explicit, dominating non-null edge, a direct SzArrayNew, or a load from a field of a
+    // fresh unescaped ObjectNew initialized only with SzArrayNew qualifies.
     private bool ArrayObservedNonNull(Node array, Node at)
     {
         if (_cfg == null || at.Block == null || !_cfg.IsReachable(at.Block)) return false;
+        if (Rewind.Analysis.Runtime.Arm64ArrayAccessShape.FreshAllocation(array, _p.Helpers.KindAt)) return true;
+        if (FreshObjectArrayFieldNonNull(array)) return true;
         foreach (Block block in _fn.Blocks)
         {
             if (!_cfg.IsReachable(block) || ReferenceEquals(block, at.Block) ||
@@ -43,6 +46,93 @@ public sealed partial class HirBuilder
                 _cfg.Dominates(nonNull, at.Block)) return true;
         }
         return false;
+    }
+
+    private bool FreshObjectArrayFieldNonNull(Node load)
+    {
+        if (load.Dead || load.Op != Op.Load || load.Type != VT.I64 || load.In.Length != 1 ||
+            load.Block == null || _cfg == null || !_cfg.IsReachable(load.Block) ||
+            !OrdinaryMetadataPointerLoad(load) ||
+            !MetadataAddress(load.In[0], out Node? owner, out long fieldOff) ||
+            owner == null || fieldOff <= 0 ||
+            owner is not { Op: Op.Proj, Imm: CallResult.IntReturn, In.Length: 1, Dead: false } ||
+            owner.In[0] is not { Op: Op.Call, Aux: CallInfo { Indirect: false, Intrinsic: null } alloc, Dead: false } ||
+            _p.Helpers.KindAt(alloc.Target) != HelperKind.ObjectNew)
+            return false;
+        // Collect all nodes that could mutate `owner + fieldOff`: stores to `owner + fieldOff`
+        // must all be FreshAllocation SzArrayNew (with at least one dominating `load`), and no
+        // escaping use of `owner` (other than Object::.ctor) may reach `load`.
+        bool hasDominatingInit = false;
+        var escapeBlocks = new List<(Block Block, Node Node)>();
+        foreach (Block block in _fn.Blocks)
+        {
+            if (!_cfg.IsReachable(block)) continue;
+            foreach (Node node in block.Nodes)
+            {
+                if (node.Dead) continue;
+                if (node.Op == Op.Store && node.In.Length == 2)
+                {
+                    if (MetadataAddress(node.In[0], out Node? dstBase, out long dstOff) && ReferenceEquals(dstBase, owner))
+                    {
+                        long dstSize = node.In[1].Type.Bytes();
+                        if (dstOff < fieldOff + _ptr && fieldOff < dstOff + dstSize)
+                        {
+                            if (dstOff != fieldOff || dstSize != _ptr ||
+                                !Rewind.Analysis.Runtime.Arm64ArrayAccessShape.FreshAllocation(node.In[1], _p.Helpers.KindAt))
+                                return false;
+                            if (ReferenceEquals(block, load.Block))
+                            {
+                                if (_position.TryGetValue(node, out int sp) && _position.TryGetValue(load, out int lp) && sp < lp)
+                                    hasDominatingInit = true;
+                            }
+                            else if (_cfg.Dominates(block, load.Block))
+                                hasDominatingInit = true;
+                        }
+                        continue;
+                    }
+                    if (ReferenceEquals(node.In[1], owner))
+                        escapeBlocks.Add((block, node));
+                    continue;
+                }
+                if (node.Op is Op.Call or Op.TailCall)
+                {
+                    bool usesOwner = false;
+                    for (int i = 0; i < node.In.Length; i++)
+                        if (ReferenceEquals(node.In[i], owner)) { usesOwner = true; break; }
+                    if (!usesOwner) continue;
+                    // Allow System.Object::.ctor(owner) before the field is initialized.
+                    if (node.Aux is CallInfo { Indirect: false, Intrinsic: null } ci &&
+                        _m.MethodsByAddress.TryGetValue(ci.Target, out var ms) &&
+                        ms.Count == 1 && ms[0].Name == ".ctor" && ms[0].DeclaringType.FullName == "System.Object")
+                        continue;
+                    escapeBlocks.Add((block, node));
+                }
+            }
+        }
+        if (!hasDominatingInit) return false;
+        foreach (var (escBlock, escNode) in escapeBlocks)
+        {
+            if (ReferenceEquals(escBlock, load.Block))
+            {
+                if (_position.TryGetValue(escNode, out int ep) && _position.TryGetValue(load, out int lp) && ep < lp)
+                    return false;
+                continue;
+            }
+            // If `load.Block` is reachable from `escBlock` without exiting, `owner` may have escaped before `load`.
+            var seen = new HashSet<Block>();
+            var work = new Stack<Block>();
+            work.Push(escBlock);
+            while (work.TryPop(out Block? cur))
+            {
+                if (!seen.Add(cur)) continue;
+                foreach (Block succ in cur.Succs)
+                {
+                    if (ReferenceEquals(succ, load.Block)) return false;
+                    work.Push(succ);
+                }
+            }
+        }
+        return true;
     }
 
     private bool ArrayLengthRead(Node node, Node array)
