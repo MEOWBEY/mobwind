@@ -52,3 +52,25 @@ All 9 core suites pass cleanly on Release builds (`0` warnings):
 - `Rewind.Analysis.VirtualDispatchProofs.Tests`
 - `Rewind.Analysis.ParkedAddresses.Tests`
 - `WiderGetterSmoke`
+
+## 5. W10 Checkpoint (`feat/global-inference-and-compile-loop` @ `fcc6697`)
+
+Completed and verified across all three assemblies (0 warnings, 0 regressions, 9/9 core smoke tests passing):
+
+- **Two-pass Roslyn compile-readiness check** (`2a250b9`, `scripts/build-compile-check.py`): injects temporary IL2CPP-stripped BCL attribute shims (`StructLayout`, `LayoutKind`, `MethodImpl`, `MethodImplOptions`) inside `compile-check/` only and runs a second semantic pass excluding syntax-blocker files.
+- **Universal private receiver companion holder** (`fcc6697`, `BodyEmitter.ReceiverCompanions.cs`): moves companions referencing `private`/`protected` nested types to a `NestedPrivate` holder — eliminated **all 7** `CS0050`/`CS0051` Roslyn errors (`TrueLoop.Game` Pass 2 semantic errors dropped `50 → 43`, leaving only `2` real exporter bugs: `1` `CS0535` + `1` `CS1737`, plus `32` stripped `[CreateAssetMenu]` `CS0617` and `9` cascades from excluded `Quips.cs`).
+- **Universal complete-copy discovery** (`fcc6697`, `HirBuilder.CompleteCopies.cs`, `MethodPipeline.CompleteCopies.cs`): added `_completeCopyActiveAddresses` recursion guard, non-primitive value-type field owner nomination, and `ExpandSmallClassConstructorCalls` for single-block LSDA-free class `.ctor`s.
+  - `0x20A5B00` (`VContainer.ContainerBuilderExtensions::Register`): `9 → 0` in `TrueLoop.Game`, `16 → 0` in `TrueLoop.Framework`.
+  - `0x23B33FC` (`AsyncUniTaskMethodBuilder::SetException`): `20 → 13` in `TrueLoop.Game` (remaining hits are larger state machines where `Take(8)` or untyped context still skips nomination).
+
+| Assembly | W9 (`c5d65ef`) | **W10 (`fcc6697`)** | Delta | Regressions | Time |
+|---|---:|---:|---:|---:|---:|
+| **`TrueLoop.Game`** | `23,619 / 24,016` (`98.35%`) | **`23,628 / 24,016` (`98.38%`)** | **`+9`** (`unidentified_native`: `88 → 77`) | **0** | **`981.3 s`** (`-27.4 s`) |
+| **`TrueLoop.Framework`** | `10,913 / 11,222` (`97.25%`) | **`10,926 / 11,222` (`97.36%`)** | **`+13`** (`+15` incl. generics; `unidentified_native`: `72 → 58`) | **0** | **`138.5 s`** (`-21.2%`!) |
+| **`Newtonsoft.Json`** | `3,585 / 3,735` (`95.98%`) | **`3,585 / 3,735` (`95.98%`)** | `0` | **0** | **`58.7 s`** (`-4.4%`) |
+
+### Next Up (Not Started Yet)
+1. **Dead-finally-edge pruning** (`DeadFinallyBranches.cs` — small-constant `Phi` narrowing before `StackSplitting`).
+2. **Global cross-function type & contract inference** (interprocedural fixed-point propagation for `load: address without a typed base` and `Frame value used as data`).
+3. **Remaining Roslyn exporter fixes** (`8` `CS1525: (byte)(ref reference)`, `1` `CS8078` in `Quips.cs`, `1` `CS0535`, `1` `CS1737`), plus `SourceFloatBoundaries.Dispose()` Windows handle retry.
+4. **`A64Lifter.KeptPads` cheap pre-check** (~17% speedup on `Newtonsoft.Json`) and multi-register composite struct packing (`PostBudget` / boxed `Nullable<int>`).
