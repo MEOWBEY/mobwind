@@ -36,6 +36,7 @@ public sealed partial class HirBuilder
             }
             return true;
         }
+        TypeDef? firstParamExtension = null;
         if (IntAt(call, 0) is { } first)
         {
             TypeSig? receiver = Peek(first) switch
@@ -52,11 +53,10 @@ public sealed partial class HirBuilder
             };
             if (receiver is { ContainsGenericParameter: false, Definition: { } declaration } &&
                 declaration.GenericParameters.Length == 0 && !Chain(declaration, receiverTypes)) return null;
-            // Nominate non-generic static classes (such as C# extension containers) whose static
-            // methods take the first argument's type. Body verification still decides identity.
-            if (receiver is { ContainsGenericParameter: false, Definition: { GenericParameters.Length: 0 } extParam })
-                foreach (TypeDef extOwner in _p.StaticOwnersForFirstParam(extParam))
-                    if (staticOwners.Count < 48) staticOwners.Add(extOwner);
+            // Remember the exact first-argument type so we can nominate *only* matching static
+            // extension-style methods (not every unrelated method on those static classes).
+            if (receiver is { ContainsGenericParameter: false, Definition: { IsInterface: true, GenericParameters.Length: 0 } extParam })
+                firstParamExtension = extParam;
             // A static helper declared on a container can take ref container.field. Its first
             // argument names the field's type (possibly a closed generic), not that declaration.
             // The exact managed storage supplies another owner to nominate; it supplies no alias.
@@ -112,6 +112,20 @@ public sealed partial class HirBuilder
             candidates.Add(method, boundaries);
             // Never accept from a truncated set: another eligible declaration may be ambiguous.
             if (candidates.Count > 256) return null;
+        }
+        if (firstParamExtension != null)
+        {
+            foreach (MethodDef method in _p.StaticMethodsForFirstParam(firstParamExtension))
+            {
+                if (candidates.ContainsKey(method) || !CompleteBodyIdentity.Eligible(method, initializersEstablished: true)) continue;
+                ulong listed = _p.SizeBound(method.Address);
+                if (listed is 0 or > 32768 || size > 2 * listed + 32 || listed > 2 * size + 32) continue;
+                MethodAbi abi = _p.Abi.For(method, [], []);
+                if (!abi.Known || abi.UsesFullySharedRuntime || !CopyInputsPresent(call, abi)) continue;
+                if (!CopyInitializersEstablished(call, method, out Node[] boundaries)) continue;
+                candidates.Add(method, boundaries);
+                if (candidates.Count > 256) return null;
+            }
         }
         bool receiverObserved = CopyReceiverObserved(call, out int receiverArgument);
         MethodDef? found = null;

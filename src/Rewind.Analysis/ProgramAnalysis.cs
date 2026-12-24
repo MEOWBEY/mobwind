@@ -62,23 +62,26 @@ public sealed partial class ProgramAnalysis
         address == 0 ? null : _arm64GenericFieldGetters.GetOrAdd(address,
             at => Arm64GenericFieldGetterShape.Recognize(this, at));
 
-    private Dictionary<TypeDef, TypeDef[]>? _staticFirstParamOwners;
+    private Dictionary<TypeDef, MethodDef[]>? _staticFirstParamMethods;
     private readonly object _staticFirstParamLock = new();
 
     /// <summary>
-    /// Non-generic static classes declaring at least one non-generic static method whose first parameter
-    /// has definition <paramref name="firstParam"/> (e.g. C# extension-method containers).
+    /// Non-generic static methods declared on non-generic static classes whose first parameter has
+    /// exact definition <paramref name="firstParam"/> (excluding universal base types like
+    /// <c>System.Object</c>/<c>System.String</c>/<c>System.ValueType</c>).
     /// Nomination only: callers must still prove complete ordered body identity via <see cref="IsCopyOf"/>.
     /// </summary>
-    public IReadOnlyList<TypeDef> StaticOwnersForFirstParam(TypeDef firstParam)
+    public IReadOnlyList<MethodDef> StaticMethodsForFirstParam(TypeDef firstParam)
     {
-        if (_staticFirstParamOwners == null)
+        if (firstParam.FullName is "System.Object" or "System.String" or "System.ValueType" or "System.Enum" or "System.Array")
+            return [];
+        if (_staticFirstParamMethods == null)
         {
             lock (_staticFirstParamLock)
             {
-                if (_staticFirstParamOwners == null)
+                if (_staticFirstParamMethods == null)
                 {
-                    var map = new Dictionary<TypeDef, HashSet<TypeDef>>();
+                    var map = new Dictionary<TypeDef, List<MethodDef>>();
                     foreach (TypeDef type in Model.Types)
                     {
                         if (!type.IsAbstract || !type.IsSealed || type.GenericParameters.Length != 0) continue;
@@ -88,15 +91,15 @@ public sealed partial class ProgramAnalysis
                                 method.Parameters.Length == 0 || method.Address == 0) continue;
                             TypeSig p0 = method.Parameters[0].Type is ByRefSig br ? br.ElementType : method.Parameters[0].Type;
                             if (p0.Definition is not { GenericParameters.Length: 0 } def) continue;
-                            if (!map.TryGetValue(def, out HashSet<TypeDef>? owners)) map[def] = owners = [];
-                            owners.Add(type);
+                            if (!map.TryGetValue(def, out List<MethodDef>? list)) map[def] = list = [];
+                            list.Add(method);
                         }
                     }
-                    _staticFirstParamOwners = map.ToDictionary(kv => kv.Key, kv => kv.Value.ToArray());
+                    _staticFirstParamMethods = map.ToDictionary(kv => kv.Key, kv => kv.Value.ToArray());
                 }
             }
         }
-        return _staticFirstParamOwners.TryGetValue(firstParam, out TypeDef[]? result) ? result : [];
+        return _staticFirstParamMethods.TryGetValue(firstParam, out MethodDef[]? result) ? result : [];
     }
 
     public Arm64InterfaceInvoker? Arm64InterfaceInvokerAt(ulong address) =>
