@@ -12,6 +12,7 @@ public sealed partial class BodyEmitter
     private readonly Dictionary<MethodDef, HMethod> _recoveredReceiverBodies = [];
     private readonly Dictionary<MethodDef, MethodDefinition> _receiverCompanions = [];
     private readonly Dictionary<TypeDefinition, TypeDefinition> _receiverCompanionTypes = [];
+    private readonly Dictionary<TypeDefinition, TypeDefinition> _privateReceiverCompanionTypes = [];
     private CallingConvention? _receiverCompanionAbi;
     private Func<MethodDef, HMethod?>? _recoverOriginalBody;
 
@@ -71,19 +72,25 @@ public sealed partial class BodyEmitter
             throw new CannotEmit("original receiver independence proof failed: " + method.FullName);
         MethodDefinition original = _emitter[method];
         TypeDefinition owner = original.DeclaringType;
-        if (!_receiverCompanionTypes.TryGetValue(owner, out TypeDefinition? holder))
+        bool needsPrivateHolder = HasLessAccessibleType(original.ReturnType) ||
+            original.Parameters.Any(p => HasLessAccessibleType(p.ParameterType));
+        var holderMap = needsPrivateHolder ? _privateReceiverCompanionTypes : _receiverCompanionTypes;
+        if (!holderMap.TryGetValue(owner, out TypeDefinition? holder))
         {
-            const string name = "RewindNativeReceiverCompanions";
+            string name = needsPrivateHolder ? "RewindNativePrivateReceiverCompanions" : "RewindNativeReceiverCompanions";
             if (owner.NestedTypes.Any(t => t.Name == name)) throw new CannotEmit("receiver companion type name collision");
             TypeDef objectType = _model.FindType("System.Object") ?? throw new CannotEmit("receiver companion requires original System.Object");
             // A new nested utility type avoids triggering an unrelated outer
             // type initializer. Its body can still access the original private
             // members. No original field, method or type contract is changed.
+            // Methods exposing a private nested type live in a NestedPrivate holder
+            // so C# accessibility matches the enclosing owner (no CS0050/CS0051).
+            TypeAttributes holderAccess = needsPrivateHolder ? TypeAttributes.NestedPrivate : TypeAttributes.NestedAssembly;
             holder = new TypeDefinition("", name,
-                TypeAttributes.NestedAssembly | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit,
+                holderAccess | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit,
                 _emitter.Import(owner.Module, objectType));
             owner.NestedTypes.Add(holder);
-            _receiverCompanionTypes.Add(owner, holder);
+            holderMap.Add(owner, holder);
         }
         string methodName = "Invoke_" + method.Token.ToString("X8");
         if (holder.Methods.Any(m => m.Name == methodName)) throw new CannotEmit("receiver companion method name collision");
@@ -109,5 +116,21 @@ public sealed partial class BodyEmitter
             _receiverCompanions.Remove(method);
             throw;
         }
+    }
+
+    private static bool HasLessAccessibleType(TypeReference type)
+    {
+        if (type is TypeSpecification spec && spec is not GenericInstanceType)
+            return HasLessAccessibleType(spec.ElementType);
+        if (type is GenericInstanceType gi)
+            return HasLessAccessibleType(gi.ElementType) || gi.GenericArguments.Any(HasLessAccessibleType);
+        try
+        {
+            TypeDefinition? def = type.Resolve();
+            if (def is { IsNested: true } && (def.IsNestedPrivate || def.IsNestedFamily || def.IsNestedFamilyAndAssembly))
+                return true;
+        }
+        catch { }
+        return false;
     }
 }

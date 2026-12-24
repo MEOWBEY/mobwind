@@ -87,16 +87,47 @@ public sealed partial class HirBuilder
             if (!Chain(definition, staticOwners) || staticOwners.Count > 32) return null;
         }
 
+        var candidates = new Dictionary<MethodDef, Node[]>();
+        // Nominate direct first-argument extension matches and receiver methods BEFORE unrelated
+        // static owners (e.g. System.Type from arg1) so budget is spent on the closest matches first.
+        if (firstParamExtension != null)
+        {
+            foreach (MethodDef method in _p.StaticMethodsForFirstParam(firstParamExtension))
+            {
+                if (candidates.ContainsKey(method) || !CompleteBodyIdentity.Eligible(method, initializersEstablished: true)) continue;
+                ulong listed = _p.SizeBound(method.Address);
+                if (listed is 0 or > 32768 || size > 2 * listed + 32 || listed > 2 * size + 32) continue;
+                MethodAbi abi = _p.Abi.For(method, [], []);
+                if (!abi.Known || abi.UsesFullySharedRuntime || !CopyInputsPresent(call, abi)) continue;
+                if (!CopyInitializersEstablished(call, method, out Node[] boundaries)) continue;
+                candidates.Add(method, boundaries);
+                if (candidates.Count > 256) return null;
+            }
+        }
+        // When a value-type field address lost its static type (e.g. `&this.__t__builder` inside
+        // an async state-machine catch handler), nominate non-generic, non-primitive value-type
+        // instance fields of the declaring type; complete ordered body identity still decides.
+        if (receiverTypes.Count == 0)
+        {
+            var fieldStructs = _method.DeclaringType.Fields
+                .Where(f => !f.IsStatic && f.Type is { IsValueType: true, ContainsGenericParameter: false } and not PrimitiveSig &&
+                    f.Type.Definition is { IsEnum: false, GenericParameters.Length: 0 })
+                .Select(f => f.Type.Definition!)
+                .Distinct()
+                .Take(8);
+            foreach (TypeDef fieldStruct in fieldStructs)
+                receiverTypes.Add(fieldStruct);
+        }
         // An outlined vector library function can receive only FP registers, so neither r0 nor
         // the caller's lexical owner names its declaration. A library owner is only a nomination:
         // the complete body proof below, including initialization and ambiguity, still decides.
         TypeDef? floatingOwner = FloatingAggregateCopyOwner(call);
-        var candidates = new Dictionary<MethodDef, Node[]>();
         IEnumerable<TypeDef> owners = receiverTypes.Concat(staticOwners);
         if (floatingOwner != null) owners = owners.Append(floatingOwner);
         foreach (TypeDef owner in owners.Distinct())
         foreach (MethodDef method in owner.Methods)
         {
+            if (candidates.ContainsKey(method)) continue;
             bool floatingCandidate = ReferenceEquals(owner, floatingOwner) && !staticOwners.Contains(owner);
             if (!(method.IsStatic ? staticOwners.Contains(owner) || floatingCandidate : receiverTypes.Contains(owner)) ||
                 !CompleteBodyIdentity.Eligible(method, initializersEstablished: true)) continue;
@@ -112,20 +143,6 @@ public sealed partial class HirBuilder
             candidates.Add(method, boundaries);
             // Never accept from a truncated set: another eligible declaration may be ambiguous.
             if (candidates.Count > 256) return null;
-        }
-        if (firstParamExtension != null)
-        {
-            foreach (MethodDef method in _p.StaticMethodsForFirstParam(firstParamExtension))
-            {
-                if (candidates.ContainsKey(method) || !CompleteBodyIdentity.Eligible(method, initializersEstablished: true)) continue;
-                ulong listed = _p.SizeBound(method.Address);
-                if (listed is 0 or > 32768 || size > 2 * listed + 32 || listed > 2 * size + 32) continue;
-                MethodAbi abi = _p.Abi.For(method, [], []);
-                if (!abi.Known || abi.UsesFullySharedRuntime || !CopyInputsPresent(call, abi)) continue;
-                if (!CopyInitializersEstablished(call, method, out Node[] boundaries)) continue;
-                candidates.Add(method, boundaries);
-                if (candidates.Count > 256) return null;
-            }
         }
         bool receiverObserved = CopyReceiverObserved(call, out int receiverArgument);
         MethodDef? found = null;

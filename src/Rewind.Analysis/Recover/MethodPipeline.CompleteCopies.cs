@@ -24,6 +24,7 @@ public sealed partial class MethodPipeline
     private readonly HashSet<MethodDef> _completeReceiverChecks = [];
     private readonly HashSet<(ulong Address, MethodDef Method)> _completeCopyReading = [];
     private readonly HashSet<(ulong Address, MethodDef Method)> _completeCopyVisiting = [];
+    private readonly HashSet<ulong> _completeCopyActiveAddresses = [];
     private readonly Dictionary<object, int> _completeCopyMembers = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<ulong, CompleteNativeCall[]?> _completeRawCalls = [];
     private int _completeCopyDepth, _completeCopyBodyCount;
@@ -59,8 +60,11 @@ public sealed partial class MethodPipeline
             LimitCompleteCopyProof();
             return false;
         }
+        // A function cannot prove its own identity by assuming another candidate identity for itself
+        // inside a recursive dependency call (prevents exponential blowup on mutually-calling helpers).
+        if (!_completeCopyActiveAddresses.Add(address)) return false;
         var query = (address, method);
-        if (!_completeCopyVisiting.Add(query)) return false;
+        if (!_completeCopyVisiting.Add(query)) { _completeCopyActiveAddresses.Remove(address); return false; }
         _completeCopyDepth++;
         var verifier = _program.NamedVerifier;
         var initializedVerifier = _program.InitializedNamedVerifier;
@@ -123,6 +127,7 @@ public sealed partial class MethodPipeline
             _program.RegisteredDirectVerifier = registeredDirectVerifier;
             _completeCopyDepth--;
             _completeCopyVisiting.Remove(query);
+            _completeCopyActiveAddresses.Remove(address);
             if (outermost) _completeRawCalls.Clear();
         }
     }
@@ -216,6 +221,8 @@ public sealed partial class MethodPipeline
                     !c.Indirect && c.Intrinsic == null) != 1) return null;
             var linearExpansions = ExpandCompleteLinearCalls(body, linearCalls, finalBuilder);
             if (_completeCopyLimited) return null;
+            var ctorExpansions = ExpandSmallClassConstructorCalls(body, originalCalls, proven);
+            if (_completeCopyLimited) return null;
             // This comparison-only normalization keeps the first ordinary field observation.
             // A second read can reuse it only on every incoming path, without a write/call or
             // receiver redefinition. The original-call keys below still need full equality.
@@ -241,12 +248,17 @@ public sealed partial class MethodPipeline
                 if (CompleteNativeCall.Of(node) is not { } call) return null;
                 if (linearExpansions.TryGetValue((call.Site, call.Target), out CompleteCopyBody? expansion))
                     calls.AddRange(expansion.NativeCalls.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+                else if (ctorExpansions.TryGetValue((call.Site, call.Target), out var ctorExpanded))
+                    calls.AddRange(ctorExpanded.NativeCalls);
                 else if (!valueCalls.Contains((call.Site, call.Target))) calls.Add(call.Key(proven));
             }
             calls.Sort(StringComparer.Ordinal);
             string originalKey = string.Join("\n", originalCalls.Where(c => !valueCalls.Contains((c.Site, c.Target)))
                 .SelectMany(c => linearExpansions.TryGetValue((c.Site, c.Target), out CompleteCopyBody? expansion)
-                    ? expansion.OriginalCalls.Split('\n', StringSplitOptions.RemoveEmptyEntries) : new[] { c.Key(proven) })
+                    ? expansion.OriginalCalls.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                    : ctorExpansions.TryGetValue((c.Site, c.Target), out var ctorExpanded)
+                        ? ctorExpanded.OriginalCalls
+                        : new[] { c.Key(proven) })
                 .OrderBy(s => s, StringComparer.Ordinal));
             var completed = new CompleteCopyBody(hir, string.Join("\n", calls), originalKey);
             RememberCompleteLinearBody(address, method, binding, body, completed, originalCalls);
@@ -274,5 +286,78 @@ public sealed partial class MethodPipeline
                 _program.Resolve(call.Target).Helper?.Kind == HelperKind.ClassInit });
         }
         _completeRawCalls[function.Address] = calls.ToArray();
+    }
+
+    // When one copy of a method inlines a small straight-line reference-type constructor and the
+    // other calls it directly, CompleteBodyIdentity.Key (HIR) already proves the exact same
+    // HNewObject(ctor, ...) construction and ordered effects. Expanding that single-block
+    // LSDA-free ctor's own proven callees lets the call-multiset check match symmetrically.
+    private Dictionary<(ulong Site, ulong Target), (string[] NativeCalls, string[] OriginalCalls)> ExpandSmallClassConstructorCalls(
+        HMethod body, CompleteNativeCall[] originalCalls, Dictionary<(ulong Site, ulong Target), ulong> proven)
+    {
+        var result = new Dictionary<(ulong Site, ulong Target), (string[] NativeCalls, string[] OriginalCalls)>();
+        if (_completeLinearDepth >= 4 || _program.Model.Image is not Rewind.Binary.ElfImage image) return result;
+        foreach (CompleteNativeCall call in originalCalls)
+        {
+            if (call.Indirect || call.NoReturn || call.Intrinsic != null || call.ClassInitialization ||
+                proven.ContainsKey((call.Site, call.Target))) continue;
+            if (!_program.Model.MethodsByAddress.TryGetValue(call.Target, out List<MethodDef>? registered) ||
+                registered.Count != 1) continue;
+            MethodDef ctor = registered[0];
+            if (!ctor.IsConstructor || ctor.Name != ".ctor" || ctor.IsStatic || ctor.IsVirtual ||
+                ctor.DeclaringType.IsValueType || ctor.DeclaringType.IsInterface || ctor.DeclaringType.HasStaticConstructor ||
+                ctor.GenericParameters.Length != 0 || ctor.DeclaringType.GenericParameters.Length != 0) continue;
+            if (!image.TryGetLsdaFreeUnwindRange(ctor.Address, out Rewind.Binary.FunctionRange range) ||
+                range.Chained || range.Start != ctor.Address || range.End <= range.Start ||
+                range.End - range.Start > 128) continue;
+            // Require the exact constructor to survive in the recovered HIR.
+            bool inHir = body.Blocks.SelectMany(b => b.Statements).Any(st =>
+            {
+                bool found = false;
+                FinallyFolding.Visit(st, expr =>
+                {
+                    if (expr is HNewObject nw && ReferenceEquals(nw.Constructor, ctor)) found = true;
+                });
+                return found;
+            });
+            if (!inHir) continue;
+            if (!_completeCopyReading.Add((ctor.Address, ctor))) continue;
+            _completeLinearDepth++;
+            try
+            {
+                LiftedMethod lifted = Lift(ctor, [], [], ctor.Address);
+                if (!lifted.Abi.Known || lifted.Abi.UsesFullySharedRuntime ||
+                    lifted.Function.Problems.Count != 0 || lifted.Function.TryRegions.Count != 0 ||
+                    lifted.Function.Blocks.Count != 1 ||
+                    !_completeRawCalls.Remove(ctor.Address, out CompleteNativeCall[]? ctorRaw) || ctorRaw == null ||
+                    ctorRaw.Any(c => c.Indirect || c.NoReturn || c.Intrinsic != null || c.ClassInitialization))
+                    continue;
+                HMethod ctorBody = BuildCore(lifted);
+                if (ctorBody.Problems.Count != 0 || ctorBody.TryRegions.Count != 0 || ctorBody.Blocks.Count != 1)
+                    continue;
+                var nat = new List<string>();
+                bool ok = true;
+                foreach (Node node in lifted.Function.Blocks.SelectMany(b => b.Nodes))
+                {
+                    if (node.Dead || node.Op is not (Op.Call or Op.TailCall)) continue;
+                    if (CompleteNativeCall.Of(node) is not { } inner || inner.Indirect || inner.NoReturn || inner.Intrinsic != null)
+                    { ok = false; break; }
+                    nat.Add(inner.Key(proven));
+                }
+                if (!ok) continue;
+                string[] orig = ctorRaw.Select(c => c.Key(proven)).ToArray();
+                result[(call.Site, call.Target)] = (nat.ToArray(), orig);
+            }
+            catch (Exception e) when (e is not OutOfMemoryException and not StackOverflowException)
+            {
+                continue;
+            }
+            finally
+            {
+                _completeLinearDepth--;
+                _completeCopyReading.Remove((ctor.Address, ctor));
+            }
+        }
+        return result;
     }
 }
