@@ -950,6 +950,9 @@ public sealed partial class HirBuilder
             if (Projections(call).TryGetValue(CallResult.IntReturn, out Node? held) && IsUsed(held)) _sem[held] = UsageSem(usage);
             return;
         }
+        if (_p.Arm64GenericFieldGetterAt(info.Target) is { } fieldGetter &&
+            TryEmitArm64GenericFieldGetter(call, fieldGetter, tail))
+            return;
         EmitUnidentifiedCall(call, info, tail);
     }
 

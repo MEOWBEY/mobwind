@@ -48,6 +48,20 @@ public sealed partial class ProgramAnalysis
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, Arm64InterfaceInvoker?> _arm64InterfaceInvokers = new();
 
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, Arm64OutlinedCleanupShape?> _arm64OutlinedCleanups = new();
+
+    /// <summary>An extended ARM64 outlined cleanup body (DisposeIfNotNull, IsInstDispose, etc.).</summary>
+    public Arm64OutlinedCleanupShape? Arm64OutlinedCleanupAt(ulong address) =>
+        address == 0 ? null : _arm64OutlinedCleanups.GetOrAdd(address,
+            at => Arm64OutlinedCleanupShapes.Recognize(this, at));
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, Arm64GenericFieldGetter?> _arm64GenericFieldGetters = new();
+
+    /// <summary>A proved ARM64 shared-generic instance field-value getter helper.</summary>
+    public Arm64GenericFieldGetter? Arm64GenericFieldGetterAt(ulong address) =>
+        address == 0 ? null : _arm64GenericFieldGetters.GetOrAdd(address,
+            at => Arm64GenericFieldGetterShape.Recognize(this, at));
+
     public Arm64InterfaceInvoker? Arm64InterfaceInvokerAt(ulong address) =>
         address == 0 ? null : _arm64InterfaceInvokers.GetOrAdd(address,
             at => Arm64InterfaceInvoker.Recognize(this, at));
@@ -880,7 +894,7 @@ public sealed partial class ProgramAnalysis
                 Arm64Clobbers = helper.Arm64Clobbers,
             };
         }
-        else if (OutlinedCleanupAt(address) != null || NativeStructuredCleanup.At(this, address) != null)
+        else if (OutlinedCleanupAt(address) != null || Arm64OutlinedCleanupAt(address) != null || NativeStructuredCleanup.At(this, address) != null)
         {
             // Its only input is the cleanup frame. Keep possible result projections until the caller proof
             // rejects their use; no unproved call site loses a captured result merely from body recognition.
@@ -889,6 +903,28 @@ public sealed partial class ProgramAnalysis
                 Count = 1, IsFloat = new bool[4], IsDouble = new bool[4], Returns = CallReturn.Unknown,
                 Slots = [new ArgSlot(ArgSlotKind.IntReg, 0)],
             };
+        }
+        else if (Arm64GenericFieldGetterAt(address) is { } fieldGetter)
+        {
+            // Keep the call conservative until the caller proves the closed generic MethodInfo and RGCTX field.
+            shape = fieldGetter.Return == Arm64GenericFieldReturn.IndirectBuffer
+                ? new CallShape
+                {
+                    Count = 3, IsFloat = new bool[4], IsDouble = new bool[4], Returns = CallReturn.Void,
+                    Slots = [new ArgSlot(ArgSlotKind.IntReg, 0), new ArgSlot(ArgSlotKind.IntReg, 1), new ArgSlot(ArgSlotKind.IntReg, 8)],
+                }
+                : new CallShape
+                {
+                    Count = 2, IsFloat = new bool[4], IsDouble = new bool[4],
+                    Returns = fieldGetter.Return switch
+                    {
+                        Arm64GenericFieldReturn.Float32 => CallReturn.Float,
+                        Arm64GenericFieldReturn.Byte or Arm64GenericFieldReturn.UInt16 or
+                        Arm64GenericFieldReturn.Int32 or Arm64GenericFieldReturn.Int64 => CallReturn.Integer,
+                        _ => CallReturn.Unknown,
+                    },
+                    Slots = [new ArgSlot(ArgSlotKind.IntReg, 0), new ArgSlot(ArgSlotKind.IntReg, 1)],
+                };
         }
         else
         {
