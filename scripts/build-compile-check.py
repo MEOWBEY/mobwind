@@ -51,7 +51,7 @@ ERROR_HINTS = {
     "CS0227": "Unsafe code requires /unsafe (already enabled in this check).",
     "CS0050": "Inconsistent accessibility on return type (often a synthetic companion helper exposing a private nested type).",
     "CS0051": "Inconsistent accessibility on parameter type (often a synthetic companion helper exposing a private nested type).",
-    "CS0535": "Class does not implement an interface member (missing method body or explicit interface mismatch).",
+    "CS0535": "Class does not implement an interface member (missing body, explicit interface mismatch, or a stripped C# 8+ default interface method).",
     "CS0617": "Named attribute argument is not writable in stripped Unity/BCL metadata (common on [CreateAssetMenu] after IL2CPP stripping).",
     "CS1525": "Invalid C# syntax emitted by decompiler (for example '(byte)(ref reference)').",
     "CS1737": "Optional parameters must appear after all required parameters.",
