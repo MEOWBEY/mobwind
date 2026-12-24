@@ -57,9 +57,10 @@ public sealed partial class HirBuilder
         while (work.Count > 0)
         {
             Node cur = work.Dequeue();
-            foreach (Node user in _fn.Blocks.SelectMany(block => block.Phis.Concat(block.Nodes)))
+            if (!_uses.TryGetValue(cur, out List<Node>? curUsers)) continue;
+            foreach (Node user in curUsers)
             {
-                if (user.Dead || !user.In.Contains(cur)) continue;
+                if (user.Dead) continue;
                 if (user.Op == Op.Phi)
                 {
                     if (seen.Add(user)) work.Enqueue(user);
