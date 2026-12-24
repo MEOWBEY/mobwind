@@ -20,9 +20,9 @@ public sealed partial class HirBuilder
             _p.Helpers.At(info.Target) is not { Kind: HelperKind.RuntimeConstrainedCall, IntArgs: 6 } ||
             info.Slots.Count != call.In.Length || Enumerable.Range(0, 6).Any(r =>
                 info.Slots.Count(s => s.Kind == ArgSlotKind.IntReg && s.Index == r) != 1) ||
-            IntAt(call, 0) is not { } typeNode || MergedMetadata(typeNode) is not SKlass klass ||
+            IntAt(call, 0) is not { } typeNode || ResolveMetadata(typeNode) is not SKlass klass ||
             IntAt(call, 1) is not { } methodNode ||
-            MergedMetadata(methodNode) is not SConstrained { Target: { } target } constrained ||
+            ResolveMetadata(methodNode) is not SConstrained { Target: { } target } constrained ||
             !ReferenceEquals(klass.Type, constrained.On) || Open(klass.Type) || !Nameable(klass.Type) ||
             IntAt(call, 2) is not { Type: VT.I64 } scratch || target.Method.IsStatic ||
             target.Method.Name is ".ctor" or ".cctor" || (target.Method.Flags & MethodDef.PInvokeImpl) != 0)

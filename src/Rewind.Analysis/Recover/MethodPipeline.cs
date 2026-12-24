@@ -423,7 +423,7 @@ public sealed partial class MethodPipeline
         if (Environment.GetEnvironmentVariable("REWIND_NO_EXCEPTION_STACKS") == null && ExceptionStacks.Run(fn, _program.Helpers, EscapeExtent, DoesNotRetainArgument)) _normalizer.Cleanup(fn);
         CheckShape(fn, "exception stacks");
         Dictionary<int, int> boxes = InPlaceBoxes(fn);
-        if (Environment.GetEnvironmentVariable("REWIND_NO_PARKED") == null && ParkedAddresses.Run(fn, (call, input) => EscapeExtent(call, input, fn, boxes), WritesOnly))
+        if (Environment.GetEnvironmentVariable("REWIND_NO_PARKED") == null && ParkedAddresses.Run(fn, (call, input) => EscapeExtent(call, input, fn, boxes)))
         {
             DeadCode.Run(fn);
             _normalizer.Cleanup(fn);
@@ -503,7 +503,7 @@ public sealed partial class MethodPipeline
             normalization.ReceiverNotes.Add("late try prologue: stack-only prefix before first throwing operation");
             _normalizer.Cleanup(fn);
             if (Environment.GetEnvironmentVariable("REWIND_NO_PARKED") == null &&
-                ParkedAddresses.Run(fn, (call, input) => EscapeExtent(call, input, fn, boxes), WritesOnly))
+                ParkedAddresses.Run(fn, (call, input) => EscapeExtent(call, input, fn, boxes)))
             {
                 DeadCode.Run(fn);
                 _normalizer.Cleanup(fn);
@@ -1289,10 +1289,14 @@ public sealed partial class MethodPipeline
                 return reach;
             }
             bool parksChanged = Environment.GetEnvironmentVariable("REWIND_NO_PARKED") == null &&
-                ParkedAddresses.Run(fn, Extent, (call, input) => WritesOnly(call, input, current));
+                ParkedAddresses.Run(fn, Extent,
+                    fn.ExceptionInputs is { } parkExceptions
+                        ? (call, region) => parkExceptions.MayReachHandler(fn, call, region)
+                        : null,
+                    fn.ExceptionInputs != null ? DoesNotRetainArgument : null);
             int split = StackSplitting.Run(fn, current.FrameConflicts, Extent,
-                    (call, input) => WritesOnly(call, input, current),
-                    (call, input) => MarkOnlyRead(call, input) > 0 || ReadsOnly(call, input),
+                    (call, input) => WritesOnly(call, input, current) || current.RuntimeBlockWritesOnly(call, input),
+                    (call, input) => MarkOnlyRead(call, input) > 0 || ReadsOnly(call, input) || current.RuntimeBlockReadsOnly(call, input),
                     WritesAndNothingElse, Reach,
                     (call, input) => TakesLowHalf(current, call, input), current.ScalarSlotConflicts);
             var runtimeFrameUses = !prologuesChanged && !parksChanged && split <= 0
@@ -2044,6 +2048,7 @@ public sealed partial class MethodPipeline
     private int EscapeExtent(Node call, int inputIndex, Function fn, Dictionary<int, int> boxes, HirBuilder built)
     {
         if (built.TryOriginalInvokerAccess(call, inputIndex, out int invokerExtent, out _)) return invokerExtent;
+        if (built.RuntimeBlockExtent(call, inputIndex) is > 0 and var runtimeExtent) return runtimeExtent;
         if (!NoUntakenInputs && built.NativeReceiverInputIsUnused(call, inputIndex)) return StackPromotion.NotTaken;
         // The generated invoker consumes its exact pointer vector, not every higher frame
         // slot. Keep pointee/receiver effects separate; no byref-retention or write-only fact follows.

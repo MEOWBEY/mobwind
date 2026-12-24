@@ -94,7 +94,11 @@ public sealed partial class A64Lifter
                 prefix.Instructions.AddRange(raw.Instructions.Take(at + 1));
                 rawOf[site] = prefix; site.End = prefix.EndAddress;
                 var copies = new Dictionary<ulong, Block>();
-                foreach (var piece in body.Blocks) copies.Add(piece.Start, Make(piece, site.Scope));
+                foreach (var piece in body.Blocks)
+                {
+                    if (piece.EndAddress > piece.Start) _fn.InlinedRanges.Add((piece.Start, piece.EndAddress));
+                    copies.Add(piece.Start, Make(piece, site.Scope));
+                }
                 foreach (var piece in body.Blocks)
                 {
                     var copy = copies[piece.Start];

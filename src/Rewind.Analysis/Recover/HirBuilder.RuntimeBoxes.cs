@@ -20,7 +20,7 @@ public sealed partial class HirBuilder
         NativeImage image = _m.Image;
         if (store.Op != Op.Store || store.In.Length != 2 || store.In[1].Type != VT.I64 ||
             image.Format != ImageFormat.Elf || image.Arch != CpuArch.Arm64 || _ptr != 8 ||
-            store.Addr < _fn.Address || store.Addr >= _fn.End || _fn.End - store.Addr < 4 ||
+            !_fn.OwnsCodeAddress(store.Addr) ||
             (store.Addr & 3) != 0 || !image.TrySpan(store.Addr, 4, out _)) return false;
         return (image.U32(store.Addr) & 0xFFC00000u) is 0xF9000000u or 0xA9000000u;
     }

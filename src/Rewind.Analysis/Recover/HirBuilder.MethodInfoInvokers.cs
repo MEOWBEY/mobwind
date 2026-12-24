@@ -31,11 +31,11 @@ public sealed partial class HirBuilder
             call.Op != Op.Call || call.Aux is not CallInfo { Indirect: true, Intrinsic: null, NoReturn: false } || call.In.Length == 0 ||
             call.In[0] is not { Op: Op.Load } target || !OrdinaryMetadataPointerLoad(target) ||
             !MetadataAddress(target.In[0], out Node? record, out long offset) || offset != 2 * _ptr ||
-            MergedMetadata(record!) is not SMethod method || IntAt(call, 0) is not { } code ||
-            IntAt(call, 1) is not { } passedRecord || MergedMetadata(passedRecord) is not SMethod passed ||
+            ResolveMetadata(record!) is not SMethod method || IntAt(call, 0) is not { } code ||
+            IntAt(call, 1) is not { } passedRecord || ResolveMetadata(passedRecord) is not SMethod passed ||
             !SameMetadata(method, passed) || code is not { Op: Op.Load, In.Length: 1 } ||
             !OrdinaryMetadataPointerLoad(code) || !MetadataAddress(code.In[0], out Node? codeRecord, out long codeOffset) ||
-            codeOffset != 0 || MergedMetadata(codeRecord!) is not SMethod direct || !SameMetadata(method, direct))
+            codeOffset != 0 || ResolveMetadata(codeRecord!) is not SMethod direct || !SameMetadata(method, direct))
             return null;
         var info = (CallInfo)call.Aux;
         if (info.Slots.Count != call.In.Length || Enumerable.Range(0, 5).Any(r =>
@@ -76,8 +76,8 @@ public sealed partial class HirBuilder
     private bool InvokerWordStore(Node node)
     {
         if (node.Op != Op.Store || node.In.Length != 2 || node.In[0].Type != VT.I64 ||
-            node.In[1].Type != VT.I64 || node.Addr < _fn.Address || node.Addr >= _fn.End ||
-            _fn.End - node.Addr < 4 || (node.Addr & 3) != 0 || !_m.Image.TrySpan(node.Addr, 4, out _)) return false;
+            node.In[1].Type != VT.I64 || !_fn.OwnsCodeAddress(node.Addr) ||
+            (node.Addr & 3) != 0 || !_m.Image.TrySpan(node.Addr, 4, out _)) return false;
         uint word = _m.Image.U32(node.Addr) & 0xFFC00000u;
         return word is 0xF9000000u or 0xA9000000u; // STR X / ordinary offset STP X, never atomic/writeback.
     }
@@ -268,7 +268,7 @@ public sealed partial class HirBuilder
             // The +8 virtual/adjustor entry and every unproved target retain unknown extent.
             if (call.In.Length == 0 || call.In[0] is not { Op: Op.Load } target ||
                 !OrdinaryMetadataPointerLoad(target) || !MetadataAddress(target.In[0], out _, out long offset) || offset != 0 ||
-                MergedMetadata(target) is not SMethodCode code) return -1;
+                ResolveMetadata(target) is not SMethodCode code) return -1;
             TypeSig[] classes = code.Inst?.ClassArguments ?? [], methods = code.Inst?.MethodArguments ?? [];
             if (classes.Length != code.Method.DeclaringType.GenericParameters.Length ||
                 methods.Length != code.Method.GenericParameters.Length || classes.Any(Open) || methods.Any(Open)) return -1;

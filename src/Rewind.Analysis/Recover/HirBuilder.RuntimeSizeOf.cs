@@ -29,7 +29,7 @@ public sealed partial class HirBuilder
         // Barriers and initialization calls remain independent IR.
         NativeImage image = _m.Image;
         if (image.Format != ImageFormat.Elf || image.Arch != CpuArch.Arm64 ||
-            node.Addr < _fn.Address || node.Addr >= _fn.End || _fn.End - node.Addr < 4 ||
+            !_fn.OwnsCodeAddress(node.Addr) ||
             (node.Addr & 3) != 0 || !image.TrySpan(node.Addr, 4, out _) ||
             (image.U32(node.Addr) & 0xFFC00000u) is not (0xB9400000u or 0xB9800000u))
             return null;

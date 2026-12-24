@@ -225,6 +225,17 @@ public sealed class Function
 {
     public ulong Address;
     public ulong End;
+    public List<(ulong Start, ulong End)> InlinedRanges = [];
+
+    /// <summary>True when <paramref name="address"/> lies within this function or a body pasted into it.</summary>
+    public bool OwnsCodeAddress(ulong address, ulong width = 4)
+    {
+        if (address >= Address && End > address && End - address >= width) return true;
+        foreach (var (start, end) in InlinedRanges)
+            if (address >= start && end > address && end - address >= width) return true;
+        return false;
+    }
+
     public List<Block> Blocks = [];
     /// <summary>Try regions, indexed by the try block's number in the exception tables.</summary>
     public List<TryRegionInfo> TryRegions = [];

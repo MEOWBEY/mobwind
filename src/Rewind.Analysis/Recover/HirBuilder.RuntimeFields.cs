@@ -88,7 +88,7 @@ public sealed partial class HirBuilder
             call.Aux is not CallInfo { Indirect: false, Intrinsic: null, NoReturn: false } info ||
             _p.Helpers.At(info.Target) != helper ||
             call.Block is not { } block || !_fn.Blocks.Contains(block) || !block.Nodes.Contains(call) ||
-            call.Addr < _fn.Address || call.Addr >= _fn.End ||
+            !_fn.OwnsCodeAddress(call.Addr) ||
             !RuntimeFieldWriteTarget(field) ||
             _uses.TryGetValue(call, out List<Node>? direct) && direct.Any(n => !n.Dead && n.Op != Op.Proj) ||
             Projections(call).Values.Any(n => !n.Dead && IsUsed(n)) ||

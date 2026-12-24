@@ -60,7 +60,7 @@ public sealed partial class HirBuilder
         TypeSig? owner = _sem.GetValueOrDefault(data) is SStatics statics ? statics.Type : null;
         if (owner == null && OrdinaryMetadataPointerLoad(data) && data.In is [{ } address] &&
             ManagedFieldOffset(address, out Node klass, out long member) && member == _p.Klass.StaticFields &&
-            MergedMetadata(klass) is SKlass known) owner = known.Type;
+            ResolveMetadata(klass) is SKlass known) owner = known.Type;
         if (owner == null || !Nameable(owner) || Open(owner) || !RuntimeIndependentStorage(owner)) return false;
         FieldSlot[] fields = _p.Layouts.Statics(owner).Where(field => field.Offset == offset &&
             field.Field.IsStatic && !field.Field.IsLiteral && field.Size is > 0 and <= 4096).ToArray();

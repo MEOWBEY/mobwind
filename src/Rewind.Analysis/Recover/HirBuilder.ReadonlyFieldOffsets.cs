@@ -12,8 +12,8 @@ public sealed partial class HirBuilder
 
     private bool OrdinaryFieldOffsetMemory(Node node, int size, bool load)
     {
-        if (_ptr != 8 || _m.Image.Arch != Rewind.Binary.CpuArch.Arm64 || node.Addr < _fn.Address ||
-            node.Addr >= _fn.End || _fn.End - node.Addr < 4 || (node.Addr & 3) != 0 ||
+        if (_ptr != 8 || _m.Image.Arch != Rewind.Binary.CpuArch.Arm64 || !_fn.OwnsCodeAddress(node.Addr) ||
+            (node.Addr & 3) != 0 ||
             !_m.Image.TrySpan(node.Addr, 4, out _)) return false;
         A64Instruction instruction = A64Decoder.Decode(_m.Image.U32(node.Addr), node.Addr);
         return !instruction.Vector && instruction.Size == size &&

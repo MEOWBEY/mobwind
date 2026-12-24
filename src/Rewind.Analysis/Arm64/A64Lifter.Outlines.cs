@@ -70,7 +70,11 @@ public sealed partial class A64Lifter
                 rawOf[site] = prefix;
 
                 var copies = new Dictionary<ulong, Block>();
-                foreach (A64Block raw in body.Blocks) copies.Add(raw.Start, Add(raw));
+                foreach (A64Block raw in body.Blocks)
+                {
+                    if (raw.EndAddress > raw.Start) _fn.InlinedRanges.Add((raw.Start, raw.EndAddress));
+                    copies.Add(raw.Start, Add(raw));
+                }
                 foreach (A64Block raw in body.Blocks)
                 {
                     Block pasted = copies[raw.Start];

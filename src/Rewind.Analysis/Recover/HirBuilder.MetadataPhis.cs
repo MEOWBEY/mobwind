@@ -12,6 +12,8 @@ public sealed partial class HirBuilder
     /// </summary>
     private Sem? MergedMetadata(Node phi) => MetadataPhiJoin.Resolve(phi, _ptr, MetadataProjection);
 
+    private Sem? ResolveMetadata(Node node) => MetadataPhiJoin.Resolve(node, _ptr, MetadataProjection, allowNonPhi: true);
+
     private Sem? MetadataProjection(Node node, Func<Node, Sem?> resolve)
     {
         // ARM64 loads need their native opcode even when translation already assigned

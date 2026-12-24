@@ -41,7 +41,7 @@ public sealed partial class HirBuilder
         bool descriptorTold = false;
         AbiParam? hidden = abi.Params.SingleOrDefault(parameter => parameter.Role == ParamRole.MethodInfo);
         if (hidden != null && IntAt(call, hidden.Position) is { } descriptor &&
-            MergedMetadata(descriptor) is SMethod named && ReferenceEquals(named.Method, method))
+            ResolveMetadata(descriptor) is SMethod named && ReferenceEquals(named.Method, method))
         {
             TypeSig[] exactClasses = named.Inst?.ClassArguments ?? [], exactMethods = named.Inst?.MethodArguments ?? [];
             if (!Counts(exactClasses, exactMethods) || exactClasses.Any(Open) || exactMethods.Any(Open)) return null;

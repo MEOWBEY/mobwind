@@ -164,6 +164,7 @@ public sealed partial class HirBuilder
                 if (TypeTestSelect(n) is { } typeTest) return typeTest;
                 if (FlaggedTypeTestSelect(n) is { } flaggedTest) return flaggedTest;
                 if (FrameAddressSelect(n) is { } selectedFrame) return selectedFrame;
+                if (ReferenceAddressSelect(n) is { } selectedRef) return selectedRef;
                 if (SelectedStaticAddress(n) is { } staticAddress) return staticAddress;
                 HExpr a = Value(n.In[1]), b = Value(n.In[2]);
                 TypeSig? type = a.Type ?? b.Type;
@@ -806,6 +807,7 @@ public sealed partial class HirBuilder
             _ => HCompareOp.LeUn,
         };
         if (TypeTestCompare(n) is { } typeTest) return typeTest;
+        if (ClosedValueTypeFlagTest(n) is { } closedValueType) return closedValueType;
         // A signed register comparison with zero observes only its highest bit. A complete small
         // struct in that register can expose that bit through its exact, public signed top field.
         // This is a view for this comparison only: the struct keeps its managed type everywhere else.

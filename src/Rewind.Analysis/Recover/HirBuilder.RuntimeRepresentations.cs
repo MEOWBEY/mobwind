@@ -21,6 +21,29 @@ public sealed partial class HirBuilder
         return klass.Type;
     }
 
+    // Closed counterpart of RuntimeValueTypeTest: in Unity 6000.3 / metadata 39,
+    // Il2CppClass::byval_arg's flags word has valuetype at bit 31 (sign bit of int32).
+    // For a proved closed SKlass (e.g. from an outlined generic body), the signed < 0
+    // test against 0 is the exact compile-time constant closed.IsValueType.
+    private Sem? ClosedValueTypeFlagTest(Node test)
+    {
+        if (_m.Version != Rewind.Metadata.MetaVersion.V39 || _ptr != 8 ||
+            test.Op != Op.CmpLtS || test.In.Length != 2 || !test.In[1].IsConstValue(0) ||
+            test.In[0] is not { Op: Op.Load, Type: VT.I32, In.Length: 1 } flags ||
+            !_fn.OwnsCodeAddress(flags.Addr) || (flags.Addr & 3) != 0 ||
+            !_m.Image.TrySpan(flags.Addr, 4, out _) ||
+            (_m.Image.U32(flags.Addr) & 0xFFC00000u) != 0xB9400000u)
+            return null;
+        if (!MetadataAddress(flags.In[0], out Node? klassNode, out long offset) ||
+            offset != _p.Klass.ByvalArg + _ptr ||
+            ResolveMetadata(klassNode!) is not SKlass { Type: { } closed } ||
+            Open(closed) || closed.IsVoid ||
+            closed is not (PrimitiveSig or TypeDefSig or GenericInstSig or SzArraySig or ArraySig))
+            return null;
+        if (closed is PrimitiveSig { Element: Rewind.Runtime.Il2CppTypeEnum.TypedByRef }) return null;
+        return new SVal(new HConst(closed.IsValueType, _bool));
+    }
+
     private Sem? RuntimeRepresentationSem(Node node)
     {
         if (node.Op == Op.CmpLtS && RuntimeValueTypeTest(node) is { } type)

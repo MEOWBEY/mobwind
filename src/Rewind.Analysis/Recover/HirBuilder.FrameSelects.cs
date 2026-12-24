@@ -44,6 +44,58 @@ public sealed partial class HirBuilder
             { Type = reference });
     }
 
+    // Handles CSEL choosing between two typed locations (e.g. a local stack variable and an object field,
+    // `cond ? &local1 : &this.music`) whose consumers agree on a single exact access width.
+    private Sem? ReferenceAddressSelect(Node select)
+    {
+        if (_ptr != 8 || select.Type != VT.I64 || select.In.Length != 3) return null;
+        if (select.In[1].Dead || select.In[2].Dead) return null;
+        int width = 0;
+        foreach (Node user in _fn.Blocks.SelectMany(block => block.Phis.Concat(block.Nodes)))
+        {
+            if (user.Dead || !user.In.Contains(select)) continue;
+            if (user.Op == Op.Phi) continue;
+            if (user.Op is not (Op.Load or Op.Store) || user.In.Length != (user.Op == Op.Load ? 1 : 2) ||
+                !ReferenceEquals(user.In[0], select) || user.Op == Op.Store && ReferenceEquals(user.In[1], select))
+                return null;
+            int bytes = user.Op == Op.Load ? user.Type.Bytes() : user.In[1].Type.Bytes();
+            if (bytes <= 0 || width != 0 && bytes != width) return null;
+            width = bytes;
+        }
+        // Only handle mixed frame/non-frame or two SRef addresses here; FrameAddressSelect handles frame/frame.
+        if (IsFrameAddress(select.In[1], out _) && IsFrameAddress(select.In[2], out _)) return null;
+        HExpr? LocOf(Node n)
+        {
+            if (IsFrameAddress(n, out int at))
+            {
+                if (FrameObjectAt(at) is not int start || FrameConflicts.Contains(start) ||
+                    !_frameTypes.TryGetValue(start, out TypeSig? owner) || !RuntimeIndependentStorage(owner))
+                    return null;
+                return FramePlace(at, width > 0 ? width : -1) is PLocation frameLoc && frameLoc.Type != null &&
+                    !Open(frameLoc.Type) && Nameable(frameLoc.Type) ? frameLoc.Location : null;
+            }
+            if (Peek(n) is SRef sref && sref.Type != null && !Open(sref.Type) && Nameable(sref.Type))
+                return sref.Location;
+            if (n.Op == Op.Add && n.In.Length == 2 && n.In[1].IsConst &&
+                Peek(n) is SVal { Expr: HAddressOf addr })
+                return addr.Target;
+            if (LocationOf(n, null) is { Type: { } locType } loc && !Open(locType) && Nameable(locType))
+                return loc;
+            return null;
+        }
+        HExpr? a = LocOf(select.In[1]), b = LocOf(select.In[2]);
+        if (a?.Type == null || b?.Type == null || a.Type.Key != b.Type.Key) return null;
+        if (width > 0)
+        {
+            var sz = _p.Layouts.SizeOf(a.Type);
+            if (!sz.Known || sz.Size != width) return null;
+        }
+        TypeSig reference = _m.Sigs.ByRef(a.Type);
+        return new SVal(new HSelect(Condition(select.In[0]),
+            new HAddressOf(a) { Type = reference }, new HAddressOf(b) { Type = reference })
+            { Type = reference });
+    }
+
     // The two original locals can independently establish the entire pointee, even when CSEL is
     // consumed directly as a call receiver rather than by a native load. This creates neither a new
     // object type nor a copy: it selects their real addresses. Escape and call-argument checks remain

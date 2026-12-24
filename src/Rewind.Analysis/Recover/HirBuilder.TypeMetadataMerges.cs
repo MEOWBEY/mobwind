@@ -27,7 +27,7 @@ public sealed partial class HirBuilder
         NativeImage image = _m.Image;
         if (node.Op != Op.Load || node.In.Length != 1 || node.Type != VT.I8 ||
             image.Format != ImageFormat.Elf || image.Arch != CpuArch.Arm64 || _ptr != 8 ||
-            node.Addr < _fn.Address || node.Addr >= _fn.End || _fn.End - node.Addr < 4 ||
+            !_fn.OwnsCodeAddress(node.Addr) ||
             (node.Addr & 3) != 0 || !image.TrySpan(node.Addr, 4, out _)) return false;
         // Il2CppClass.typeHierarchyDepth is uint8_t. Only an ordinary unsigned LDRB of
         // that exact metadata member supplies a depth; wider/atomic/signed reads do not.

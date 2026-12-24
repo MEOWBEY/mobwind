@@ -17,7 +17,7 @@ public sealed partial class HirBuilder
             helper.FloatArgs != 0 || helper.IsDouble || helper.NoReturn || helper.ReturnsValue || helper.BufferFirst ||
             call.Dead || call.Op is not (Op.Call or Op.TailCall) || call.Type != VT.None ||
             call.Block is not { } block || !_fn.Blocks.Contains(block) || !block.Nodes.Contains(call) ||
-            call.Addr < _fn.Address || call.Addr >= _fn.End ||
+            !_fn.OwnsCodeAddress(call.Addr) ||
             call.Aux is not CallInfo { Indirect: false, Intrinsic: null, NoReturn: false } info ||
             _p.Helpers.At(info.Target) != helper || info.Slots.Count != 4 || call.In.Length != 4 ||
             !RuntimeFieldWriteTarget(field) || field.Type is not { } type || !IsStructType(type) ||

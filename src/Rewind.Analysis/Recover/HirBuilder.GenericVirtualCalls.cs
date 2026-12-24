@@ -18,7 +18,7 @@ public sealed partial class HirBuilder
             _m.Version < Rewind.Metadata.MetaVersion.V29_0 ||
             IntAt(call, 0) is not { Op: Op.Load } slot || !OrdinaryMetadataPointerLoad(slot) ||
             IntAt(call, 1) is not { } prototype ||
-            (prototype.Op == Op.Phi ? MergedMetadata(prototype) : MetadataProjection(prototype, _ => null)) is not SMethod named ||
+            ResolveMetadata(prototype) is not SMethod named ||
             Eval(slot) is not SVTable { MethodInfo: true } entry ||
             !GenericVirtualContract(entry, named, call)) return false;
         var projections = Projections(call);
@@ -120,12 +120,12 @@ public sealed partial class HirBuilder
         NativeImage image = _m.Image;
         if (load is not { Op: Op.Load, In.Length: 1, Type: VT.I16 } ||
             image.Format != ImageFormat.Elf || image.Arch != CpuArch.Arm64 || _ptr != 8 ||
-            load.Addr < _fn.Address || load.Addr >= _fn.End || _fn.End - load.Addr < 4 ||
+            !_fn.OwnsCodeAddress(load.Addr) ||
             (load.Addr & 3) != 0 || !image.TrySpan(load.Addr, 4, out _) ||
             (image.U32(load.Addr) & 0xFFC00000u) != 0x79400000u ||
             !MetadataAddress(load.In[0], out Node? descriptor, out long offset) ||
             offset != 9 * _ptr + 8 ||
-            (descriptor!.Op == Op.Phi ? MergedMetadata(descriptor) : MetadataProjection(descriptor, _ => null)) is not SMethod method ||
+            ResolveMetadata(descriptor!) is not SMethod method ||
             !method.Method.HasSlot) return null;
         return method;
     }

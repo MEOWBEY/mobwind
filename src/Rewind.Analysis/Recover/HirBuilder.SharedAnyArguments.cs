@@ -45,7 +45,7 @@ public sealed partial class HirBuilder
                 !SharedAnyOrdinaryRead(flags) ||
                 !MetadataAddress(flags.In[0], out Node? klass, out long offset) ||
                 offset != _p.Klass.ByvalArg + _ptr ||
-                MergedMetadata(klass!) is not SKlass descriptor || descriptor.Type.Key != parameter.Type.Key ||
+                ResolveMetadata(klass!) is not SKlass descriptor || descriptor.Type.Key != parameter.Type.Key ||
                 !OnlyLiveUser(flags, condition) || !OnlyLiveUser(condition, select) ||
                 !_uses.TryGetValue(select, out List<Node>? uses) || uses.Count == 0) continue;
             bool copiesOnly = true;
@@ -71,13 +71,13 @@ public sealed partial class HirBuilder
         users.All(u => u.Dead || ReferenceEquals(u, expected));
 
     private bool SharedAnyOrdinaryRead(Node node) =>
-        node.Addr >= _fn.Address && node.Addr < _fn.End && _fn.End - node.Addr >= 4 &&
+        _fn.OwnsCodeAddress(node.Addr) &&
         (node.Addr & 3) == 0 && _m.Image.IsMapped(node.Addr, 4) &&
         (_m.Image.U32(node.Addr) & 0xFFC00000u) == 0xB9400000u; // ordinary LDR W
 
     private bool SharedAnyOrdinarySpill(Node node)
     {
-        if (node.Addr < _fn.Address || node.Addr >= _fn.End || _fn.End - node.Addr < 4 ||
+        if (!_fn.OwnsCodeAddress(node.Addr) ||
             (node.Addr & 3) != 0 || !_m.Image.IsMapped(node.Addr, 4)) return false;
         uint word = _m.Image.U32(node.Addr);
         return (word & 0xFFC00000u) is 0xF9000000u or 0xA9000000u ||

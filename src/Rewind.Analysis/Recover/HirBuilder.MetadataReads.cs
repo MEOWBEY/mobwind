@@ -9,8 +9,8 @@ public sealed partial class HirBuilder
     {
         NativeImage image = _m.Image;
         if (node.In.Length != 1 || image.Format != ImageFormat.Elf || image.Arch != CpuArch.Arm64 ||
-            _ptr != 8 || node.Type != VT.I64 || node.Addr < _fn.Address || node.Addr >= _fn.End ||
-            _fn.End - node.Addr < 4 || (node.Addr & 3) != 0 || !image.TrySpan(node.Addr, 4, out _))
+            _ptr != 8 || node.Type != VT.I64 || !_fn.OwnsCodeAddress(node.Addr) ||
+            (node.Addr & 3) != 0 || !image.TrySpan(node.Addr, 4, out _))
             return false;
         // Ordinary LDR X or either full-width result of an offset-mode LDP X. Both pair results
         // remain independent IR reads; only the one proved to name metadata receives this meaning.

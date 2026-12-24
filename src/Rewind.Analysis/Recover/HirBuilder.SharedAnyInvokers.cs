@@ -46,7 +46,7 @@ public sealed partial class HirBuilder
             flags.Block != guard || condition.Block != guard || !SharedAnyOrdinaryRead(flags) ||
             !OnlyLiveUser(flags, condition) || !OnlyLiveUser(condition, branch) ||
             !MetadataAddress(flags.In[0], out Node? klass, out long offset) ||
-            offset != _p.Klass.ByvalArg + _ptr || MergedMetadata(klass!) is not SKlass descriptor ||
+            offset != _p.Klass.ByvalArg + _ptr || ResolveMetadata(klass!) is not SKlass descriptor ||
             descriptor.Type.Key != type.Key) return null;
         bool valueWhenTrue = condition.Op == Op.CmpLtS;
         if (guard.Succs[valueWhenTrue ? 0 : 1] != join || guard.Succs[valueWhenTrue ? 1 : 0] != reference ||
@@ -120,7 +120,7 @@ public sealed partial class HirBuilder
             if (node is { Op: Op.Proj, Imm: CallResult.IntReturn, In.Length: 1 } &&
                 node.In[0] is { Op: Op.Call, Aux: CallInfo { Indirect: false, Intrinsic: null } info } cast &&
                 _p.Helpers.KindAt(info.Target) == HelperKind.IsInst && IntAt(cast, 1) is { } klass &&
-                MergedMetadata(klass) is SKlass { Type: SzArraySig tested }) return tested;
+                ResolveMetadata(klass) is SKlass { Type: SzArraySig tested }) return tested;
             return null;
         }
         var pending = new Stack<Node>(); pending.Push(value.In[0]);

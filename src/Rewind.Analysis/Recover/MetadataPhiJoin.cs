@@ -41,9 +41,10 @@ internal static class MetadataPhiJoin
 
     private static bool Arguments(TypeSig[] a, TypeSig[] b) => a.Length == b.Length && a.Zip(b).All(pair => pair.First.Key == pair.Second.Key);
 
-    internal static Sem? Resolve(Node phi, int pointerBytes, Func<Node, Func<Node, Sem?>, Sem?> describe)
+    internal static Sem? Resolve(Node phi, int pointerBytes, Func<Node, Func<Node, Sem?>, Sem?> describe, bool allowNonPhi = false)
     {
-        if (phi.Op != Op.Phi || pointerBytes is not (4 or 8) || phi.Type.Bytes() != pointerBytes || phi.In.Length == 0) return null;
+        if (pointerBytes is not (4 or 8) || phi.Type.Bytes() != pointerBytes) return null;
+        if (phi.Op == Op.Phi ? phi.In.Length == 0 : !allowNonPhi) return null;
         var known = new Dictionary<Node, Sem?>();
         var active = new HashSet<Node>();
         int visited = 0;

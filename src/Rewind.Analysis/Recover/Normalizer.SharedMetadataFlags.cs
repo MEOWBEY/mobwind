@@ -214,7 +214,7 @@ public sealed partial class Normalizer
     {
         NativeImage image = program.Model.Image;
         if (image.Format != ImageFormat.Elf || image.Arch != CpuArch.Arm64 ||
-            node.Addr < _fn.Address || node.Addr >= _fn.End || _fn.End - node.Addr < 4 ||
+            !_fn.OwnsCodeAddress(node.Addr) ||
             (node.Addr & 3) != 0 || !image.TrySpan(node.Addr, 4, out _)) return false;
         A64Instruction instruction = A64Decoder.Decode(image.U32(node.Addr), node.Addr);
         return instruction.Op == (store ? A64Op.Str : A64Op.Ldr) && !instruction.Vector &&

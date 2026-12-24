@@ -23,7 +23,7 @@ public sealed partial class HirBuilder
         // The same immutable descriptor proof is available before block translation. Do not Eval an
         // arbitrary load just to ask what its size means: planning must not read mutable program state.
         if (original.Dead || !MetadataAddress(original.In[0], out Node? basis, out long offset)) return null;
-        Sem? meaning = MergedMetadata(basis!) ?? _sem.GetValueOrDefault(basis!);
+        Sem? meaning = ResolveMetadata(basis!) ?? _sem.GetValueOrDefault(basis!);
         var address = new AddressParts(basis, meaning, offset, null, 0);
         if (meaning is SKlass klass)
         {
@@ -141,16 +141,68 @@ public sealed partial class HirBuilder
             {
                 if (TryRefineZeroedReferenceFrameSlot(refFrame, type))
                     return false;
+                if (_frameTypes.TryGetValue(refFrame, out TypeSig? heldRef) && heldRef.Key != type.Key)
+                    FrameConflicts.Add(refFrame);
             }
             return false;
         }
         if (_p.Layouts.SizeOf(type) is { Known: true, Size: > 0 and <= BlockCopies.Largest } layout)
         {
+            if (op.IsCopy && WholeMemoryLocation(op.Operand, type) is not null &&
+                IsFrameAddress(op.Destination, out int valFrame))
+            {
+                if (TryRefineTypedFrameSlot(valFrame, type, layout.Size))
+                    return false;
+                if (_frameTypes.TryGetValue(valFrame, out TypeSig? heldVal) && heldVal.Key != type.Key)
+                    FrameConflicts.Add(valFrame);
+            }
             return op.IsCopy
                 ? TryEmitCopy(op.Destination, op.Operand, layout.Size, address, quiet: false)
                 : TryEmitFill(op.Destination, layout.Size, address, quiet: false);
         }
         return false;
+    }
+
+    // Exact byte extent of a runtime-sized Memcpy/Memset whose size descriptor resolves to a closed T.
+    // Lets StackSplitting separate reused stack slots across Enumerator.Current copies.
+    internal int RuntimeBlockExtent(Node call, int inputIndex)
+    {
+        if (call.Op is not (Op.Call or Op.TailCall)) return -1;
+        if (BlockCopies.Of(call, _p.Helpers, tail: true) is not { } op) return -1;
+        if (inputIndex != 0 && (!op.IsCopy || inputIndex != 1)) return -1;
+        if (RuntimeSizeOf(op.Size) is not { } type || Open(type)) return -1;
+        return _p.Layouts.SizeOf(type) is { Known: true, Size: > 0 and <= BlockCopies.Largest } layout
+            ? layout.Size
+            : -1;
+    }
+
+    internal bool RuntimeBlockWritesOnly(Node call, int inputIndex) =>
+        inputIndex == 0 && RuntimeBlockExtent(call, inputIndex) > 0;
+
+    internal bool RuntimeBlockReadsOnly(Node call, int inputIndex) =>
+        inputIndex == 1 && RuntimeBlockExtent(call, inputIndex) > 0;
+
+    private bool TryRefineTypedFrameSlot(int frameOffset, TypeSig type, int size)
+    {
+        if (FrameConflicts.Contains(frameOffset) || !Nameable(type) || Open(type)) return false;
+        if (_frameTypes.TryGetValue(frameOffset, out TypeSig? held))
+        {
+            if (held.Key == type.Key) return false;
+            if (held is not PrimitiveSig { Element: Rewind.Runtime.Il2CppTypeEnum.I1 or Rewind.Runtime.Il2CppTypeEnum.U1 or Rewind.Runtime.Il2CppTypeEnum.I2 or Rewind.Runtime.Il2CppTypeEnum.U2 or Rewind.Runtime.Il2CppTypeEnum.I4 or Rewind.Runtime.Il2CppTypeEnum.U4 or Rewind.Runtime.Il2CppTypeEnum.I8 or Rewind.Runtime.Il2CppTypeEnum.U8 } ||
+                _p.Layouts.SizeOf(held).Size != size)
+                return false;
+        }
+        if (_frameTypes.Any(p => p.Key != frameOffset && p.Key < (long)frameOffset + size &&
+                frameOffset < (long)p.Key + Math.Max(1, _p.Layouts.SizeOf(p.Value).Size)))
+            return false;
+        if (RefinedFrameTypes.TryGetValue(frameOffset, out TypeSig? prior) && prior.Key == type.Key)
+            return false;
+        if (RefinedFrameTypes.Any(p => p.Key != frameOffset && p.Key < (long)frameOffset + size &&
+                frameOffset < (long)p.Key + Math.Max(1, _p.Layouts.SizeOf(p.Value).Size)))
+            return false;
+        RefinedFrameTypes[frameOffset] = type;
+        FrameTypesRefined = true;
+        return true;
     }
 
     // Shared generic code (e.g. List<T>.Enumerator.Current) copies a closed reference T via
@@ -180,7 +232,10 @@ public sealed partial class HirBuilder
             if (at >= (long)frameOffset + _ptr || (long)at + w <= frameOffset) continue;
             if (!node.In[1].IsConstValue(0)) return false;
         }
-        // Require no integer arithmetic on loads from this slot.
+        // Require no integer arithmetic on loads from this slot. Positive constant offsets
+        // covering an actual field of refType used strictly as memory addresses are normal
+        // instance field accesses (e.g. brain._c, node.x) rather than integer arithmetic.
+        var layout = _p.Layouts.Of(refType);
         foreach (Block block in _fn.Blocks)
         foreach (Node node in block.Nodes)
         {
@@ -190,6 +245,7 @@ public sealed partial class HirBuilder
                 foreach (Node user in users)
                 {
                     if (user.Dead) continue;
+                    if (user.Op == Op.Add && IsManagedFieldAddressAdd(user, node, layout)) continue;
                     if (user.Op is Op.Add or Op.Sub or Op.Mul or Op.DivS or Op.DivU or Op.RemS or Op.RemU
                         or Op.And or Op.Or or Op.Xor or Op.Shl or Op.ShrS or Op.ShrU or Op.Neg or Op.Not)
                         return false;
@@ -197,6 +253,30 @@ public sealed partial class HirBuilder
         }
         RefinedFrameTypes[frameOffset] = refType;
         FrameTypesRefined = true;
+        return true;
+    }
+
+    private bool IsManagedFieldAddressAdd(Node add, Node baseLoad, TypeLayout layout)
+    {
+        if (add.Op != Op.Add || add.In.Length != 2 || !layout.Known) return false;
+        Node other;
+        if (ReferenceEquals(add.In[0], baseLoad)) other = add.In[1];
+        else if (ReferenceEquals(add.In[1], baseLoad)) other = add.In[0];
+        else return false;
+        if (!other.IsConst) return false;
+        long off = IrBuilder.SImm(other);
+        if (off < 0 || off >= layout.Size) return false;
+        if (off != 0 && !layout.Fields.Any(f => f.Offset <= off && off < (long)f.Offset + Math.Max(1, f.Size)))
+            return false;
+        if (!_uses.TryGetValue(add, out List<Node>? consumers)) return true;
+        foreach (Node consumer in consumers)
+        {
+            if (consumer.Dead) continue;
+            if (consumer.Op is Op.Load or Op.Store && ReferenceEquals(consumer.In[0], add) &&
+                (consumer.Op != Op.Store || !ReferenceEquals(consumer.In[1], add))) continue;
+            if (consumer.Op is Op.Call or Op.TailCall or Op.CmpEq or Op.CmpNe) continue;
+            return false;
+        }
         return true;
     }
 

@@ -3282,10 +3282,8 @@ public sealed partial class HirBuilder
     /// </summary>
     private HField? InstanceField(Node obj, Node fieldNode)
     {
-        if (Eval(fieldNode) is not SFieldInfo info)
-        {
-            return null;
-        }
+        var info = GenericMemoryFieldInfo(fieldNode) ?? Eval(fieldNode) as SFieldInfo;
+        if (info == null) return null;
         FieldDef field = info.Field;
         if (field.IsStatic || field.IsLiteral) return null;
         TypeSig owner = info.DeclaringType ?? field.DeclaringType.Sig;
@@ -3298,9 +3296,21 @@ public sealed partial class HirBuilder
         if (owner.IsValueType)
         {
             target = LocationOf(obj, null);
-            if (target?.Type is not { } held) return null;
-            target = AtStart(target, held, owner);
-            if (target.Type?.Key != owner.Key) return null;
+            if (target?.Type is { } held)
+            {
+                target = AtStart(target, held, owner);
+                if (target.Type?.Key != owner.Key && IsFrameAddress(obj, out int frameOff) &&
+                    !Open(owner) && Nameable(owner) && !FrameConflicts.Contains(frameOff) &&
+                    _p.Layouts.SizeOf(owner) is { Known: true, Size: > 0 } ownerLay &&
+                    held is PrimitiveSig { Element: Il2CppTypeEnum.I1 or Il2CppTypeEnum.U1 or Il2CppTypeEnum.I2 or Il2CppTypeEnum.U2 or Il2CppTypeEnum.I4 or Il2CppTypeEnum.U4 or Il2CppTypeEnum.I8 or Il2CppTypeEnum.U8 } &&
+                    _p.Layouts.SizeOf(held) is { Known: true } heldLay && heldLay.Size == ownerLay.Size &&
+                    !RefinedFrameTypes.ContainsKey(frameOff))
+                {
+                    RefinedFrameTypes[frameOff] = owner;
+                    FrameTypesRefined = true;
+                }
+            }
+            if (target?.Type?.Key != owner.Key) return null;
         }
         else
         {

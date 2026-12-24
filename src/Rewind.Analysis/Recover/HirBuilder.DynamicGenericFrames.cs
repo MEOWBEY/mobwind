@@ -196,9 +196,9 @@ public sealed partial class HirBuilder
     /// <summary>Only an exact FieldInfo metadata slot or entry in the known class's immutable fields table.</summary>
     private SFieldInfo? GenericMemoryFieldInfo(Node address)
     {
-        if (MergedMetadata(address) is SFieldInfo direct) return direct;
+        if (ResolveMetadata(address) is SFieldInfo direct) return direct;
         if (!MetadataAddress(address, out Node? basis, out long offset)) return null;
-        if (MergedMetadata(basis!) is SFieldInfo first)
+        if (ResolveMetadata(basis!) is SFieldInfo first)
         {
             TypeSig owner = first.DeclaringType ?? first.Field.DeclaringType.Sig;
             if (owner.Definition is not { } definition) return null;
@@ -209,7 +209,7 @@ public sealed partial class HirBuilder
         }
         if (basis is not { Op: Op.Load } load || !OrdinaryMetadataPointerLoad(load) ||
             !MetadataAddress(load.In[0], out Node? klass, out long member) || member != _p.Klass.Fields ||
-            MergedMetadata(klass!) is not SKlass type)
+            ResolveMetadata(klass!) is not SKlass type)
             return null;
         return RuntimeFieldInfo(type.Type, offset);
     }
