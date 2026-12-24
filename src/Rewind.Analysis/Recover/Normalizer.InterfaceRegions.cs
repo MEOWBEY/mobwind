@@ -25,7 +25,7 @@ public sealed partial class Normalizer
         if (join.Scope != scope || incoming < 0 || join.Preds.Distinct().Count() != join.Preds.Count ||
             !join.Phis.Any(phi => phi.In.Length == join.Preds.Count &&
                 ReferenceEquals(Resolve(phi.In[incoming]), result))) return false;
-        var cfg = new Cfg(_fn);
+        Cfg cfg = _initializationCfg ??= new Cfg(_fn);
         Block? start = cfg.ImmediateDominator(slow);
         for (int depth = 0; start != null && depth < 12; depth++, start = cfg.ImmediateDominator(start))
         {

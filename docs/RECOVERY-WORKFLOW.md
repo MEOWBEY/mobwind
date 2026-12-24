@@ -47,7 +47,15 @@ Every incomplete method is scored `0–100` using universal signals (stub status
 
 Always check `RECOVERY-MAP.md` before manually editing `__Rewind.*` lines: **typically 40% are P3 and safe to ignore until late polish**, while fixing the top 10–20 P0 entries removes the highest real risk.
 
-## 5. Comparing Changes Safely
+## 5. Exporting P0 LLM Context Packs
+
+Generate single-file briefs for every P0 method (metadata, disassembly slice, fix recipe, and C# snippet):
+
+```powershell
+python scripts/export-p0-briefs.py <out-dir> --cs-dir <out-dir>/src
+```
+
+## 6. Comparing Changes Safely
 
 After any compiler tweak in `mobwind`, always run:
 

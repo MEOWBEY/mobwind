@@ -117,6 +117,7 @@ dotnet src/Rewind.Cli/bin/Release/net10.0/rewind.dll decompile path/to/game `
 ```powershell
 python scripts/build-gap-bundle.py out/my-game --so path/to/libil2cpp.so
 python scripts/build-recovery-map.py out/my-game --cs-dir out/my-game/src
+python scripts/export-p0-briefs.py out/my-game --cs-dir out/my-game/src
 ```
 
 This creates:
