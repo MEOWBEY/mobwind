@@ -140,6 +140,16 @@ public sealed partial class Normalizer
         Node klass = resolve(address.In[0]);
         int hotIndex = condition.Op == Op.CmpNe ? 0 : 1;
         Block hot = head.Succs[hotIndex], cold = head.Succs[1 - hotIndex];
+        Block hotPred = head;
+        // Skip a single empty register-copy trampoline (e.g. "mov x8, x0") on the fast path.
+        if (hot.Preds.Count == 1 && ReferenceEquals(hot.Preds[0], head) &&
+            hot.Scope == head.Scope && !hot.Phis.Any(p => !p.Dead) &&
+            hot.Succs.Count == 1 && cold.Succs.Count == 1 && ReferenceEquals(hot.Succs[0], cold.Succs[0]) &&
+            hot.Nodes.All(n => n.Dead || n.Op == Op.Jump))
+        {
+            hotPred = hot;
+            hot = hot.Succs[0];
+        }
         if (head.Scope != cold.Scope || head.Scope != hot.Scope || cold.Preds.Count != 1 ||
             !ReferenceEquals(cold.Preds[0], head) || cold.Succs.Count != 1 || !ReferenceEquals(cold.Succs[0], hot) ||
             cold.Terminator is not { Op: Op.Jump } || cold.Phis.Any(p => !p.Dead)) return null;
@@ -153,12 +163,13 @@ public sealed partial class Normalizer
         {
             Op.Call => !ReferenceEquals(n, call),
             Op.Proj => n.In.Length != 1 || !ReferenceEquals(n.In[0], call) || n.Imm != CallResult.IntReturn,
+            Op.Store => n.Addr != call.Addr || !Rewind.Analysis.Arm64.A64Lifter.IsPadStateStore(n, stackPointer),
             Op.Load or Op.Add or Op.Const or Op.Param or Op.Jump or Op.ZExt or Op.SExt or Op.Trunc => false,
             _ => true
         })) return null;
         slowCall = call;
         if (!checkOutputs) return condition; // Evidence retention only; no replacement.
-        int hi = hot.Preds.IndexOf(head), ci = hot.Preds.IndexOf(cold);
+        int hi = hot.Preds.IndexOf(hotPred), ci = hot.Preds.IndexOf(cold);
         if (hi < 0 || ci < 0) return null;
         var matchedLoads = new HashSet<Node>();
         foreach (Node phi in hot.Phis.Where(p => !p.Dead))
@@ -169,6 +180,7 @@ public sealed partial class Normalizer
         {
             Op.Call => !ReferenceEquals(n, call),
             Op.Proj => n.In.Length != 1 || !ReferenceEquals(n.In[0], call) || n.Imm != CallResult.IntReturn,
+            Op.Store => n.Addr != call.Addr || !Rewind.Analysis.Arm64.A64Lifter.IsPadStateStore(n, stackPointer),
             Op.Load => !matchedLoads.Contains(n),
             Op.Add or Op.Const or Op.Param or Op.Jump or Op.ZExt or Op.SExt or Op.Trunc => false,
             _ => true
@@ -200,7 +212,9 @@ public sealed partial class Normalizer
             {
                 if (!MetadataReloadUnchanged(left, right, n => ReferenceEquals(n, call),
                     n => ClassInitMetadataStackDisjoint(left, n, stackPointer, resolve, frameSize) ||
-                        ClassInitSameBaseStoreDisjoint(left, n, resolve) || entryStore?.Invoke(left, n) == true)) return false;
+                        ClassInitSameBaseStoreDisjoint(left, n, resolve) ||
+                        Rewind.Analysis.Arm64.A64Lifter.IsPadStateStore(n, stackPointer) ||
+                        entryStore?.Invoke(left, n) == true)) return false;
                 matchedLoads.Add(right);
             }
             return true;

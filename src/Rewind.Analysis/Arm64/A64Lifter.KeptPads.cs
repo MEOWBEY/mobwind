@@ -19,6 +19,21 @@ public sealed partial class A64Lifter
     /// </summary>
     private static long PadStateOffset(int region) => -0x1000000L - 0x1000L * region;
 
+    /// <summary>True when <paramref name="node"/> is a synthetic kept-pad state store emitted at a call site.</summary>
+    internal static bool IsPadStateStore(Node node, Node? sp = null)
+    {
+        if (node.Op != Op.Store || node.In.Length != 2 || !node.In[1].IsConst || node.In[1].Type != VT.I32 ||
+            node.In[0] is not { Op: Op.Add, Type: VT.I64, In.Length: 2 } add || !add.In[1].IsConst)
+            return false;
+        long raw = IrBuilder.SImm(add.In[1]);
+        if (raw > -0x1000000L || raw <= -0x1100000L || ((-0x1000000L - raw) & 0xFFFL) != 0)
+            return false;
+        Node baseNode = add.In[0];
+        for (int depth = 0; depth < 4 && baseNode is { Op: Op.Add, In.Length: 2 } b && b.In[1].IsConst; depth++)
+            baseNode = b.In[0];
+        return sp != null ? ReferenceEquals(baseNode, sp) : baseNode.Op == Op.Param;
+    }
+
     private static bool InstructionWritesSp(A64Instruction ins) =>
         ins.Rd == A64Instruction.Sp ||
         ins.Rn == A64Instruction.Sp && ins.Mode is A64Mode.PreIndex or A64Mode.PostIndex;

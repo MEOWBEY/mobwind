@@ -2029,6 +2029,13 @@ public sealed partial class HirBuilder
                 case ParamRole.ReturnBuffer:
                 {
                     Node? node = IntAt(call, position);
+                    if (node != null && abi.ReturnType is { } retType && !Open(retType) && Nameable(retType) &&
+                        IsFrameAddress(node, out int retOff) &&
+                        _frameTypes.TryGetValue(retOff, out TypeSig? heldRet) &&
+                        heldRet.Key != retType.Key && !FrameOwnerContains(heldRet, retType))
+                    {
+                        FrameConflicts.Add(retOff);
+                    }
                     returnLocation = node != null ? LocationOf(node, abi.ReturnType) : null;
                     if (returnLocation == null) Problem("return buffer location not recovered");
                     break;
