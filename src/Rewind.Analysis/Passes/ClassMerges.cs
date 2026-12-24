@@ -24,7 +24,7 @@ public static partial class ClassMerges
     /// Asked for once the method has been translated and a merged object turned out to be used as a class none
     /// of its values has in common - "a.x = 1" and "b.y = 1" compiled into one store at one offset.
     /// </summary>
-    public static bool SplitAt(Function fn, IEnumerable<Node> merged)
+    public static bool SplitAt(Function fn, IEnumerable<Node> merged, Action<Node, Node>? onClone = null)
     {
         bool changed = false;
         foreach (Node phi in merged)
@@ -33,7 +33,7 @@ public static partial class ClassMerges
             Block? j = fn.Blocks.FirstOrDefault(b => b.Phis.Contains(phi));
             if (j == null || j.Preds.Count < 2 || j.Preds.Count > MaxWays || j.Nodes.Count > MaxNodes) continue;
             if (!Separable(fn, j, DeadCode.Uses(fn))) continue;
-            Split(fn, j);
+            Split(fn, j, onClone);
             changed = true;
         }
         if (changed)
@@ -67,13 +67,13 @@ public static partial class ClassMerges
         return Separable(fn, join, DeadCode.Uses(fn));
     }
 
-    public static bool SplitCheckedReceiverBlocks(Function fn, IEnumerable<Block> joins)
+    public static bool SplitCheckedReceiverBlocks(Function fn, IEnumerable<Block> joins, Action<Node, Node>? onClone = null)
     {
         bool changed = false;
         foreach (Block join in joins.Distinct().ToArray())
         {
             if (!CanSplitCheckedReceiverBlock(fn, join)) continue;
-            Split(fn, join);
+            Split(fn, join, onClone);
             changed = true;
         }
         if (changed)
@@ -89,7 +89,7 @@ public static partial class ClassMerges
         Run(fn, isClassOrMethod, isMetadataSlot, null);
 
     public static bool Run(Function fn, Func<ulong, bool> isClassOrMethod, Func<ulong, bool>? isMetadataSlot,
-        Func<ulong, bool>? isClosedValueClass)
+        Func<ulong, bool>? isClosedValueClass, Action<Node, Node>? onClone = null)
     {
         bool changed = false;
         int valueBlocks = 0, valueNodes = 0;
@@ -107,7 +107,7 @@ public static partial class ClassMerges
                 if (!ordinary && (valueBlocks + extraBlocks > MaxValueBlocks || valueNodes + extraNodes > MaxValueNodes)) continue;
                 uses ??= DeadCode.Uses(fn);
                 if (!Separable(fn, j, uses)) continue;
-                Split(fn, j);
+                Split(fn, j, onClone);
                 if (!ordinary) { valueBlocks += extraBlocks; valueNodes += extraNodes; }
                 uses = null;
                 any = true;
@@ -267,7 +267,7 @@ public static partial class ClassMerges
         _ => aux,
     };
 
-    private static void Split(Function fn, Block j)
+    private static void Split(Function fn, Block j, Action<Node, Node>? onClone = null)
     {
         int ways = j.Preds.Count;
         for (int way = 1; way < ways; way++)
@@ -286,6 +286,7 @@ public static partial class ClassMerges
                 c.Imm = n.Imm;
                 c.Addr = n.Addr;
                 c.Aux = CopyAux(n.Aux);
+                onClone?.Invoke(n, c);
                 copy.Nodes.Add(c);
                 map[n] = c;
             }

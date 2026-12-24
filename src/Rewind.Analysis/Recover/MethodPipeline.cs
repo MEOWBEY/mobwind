@@ -463,8 +463,15 @@ public sealed partial class MethodPipeline
             if (LoopValues.Run(fn, ArgumentBits)) _normalizer.Cleanup(fn);
         }
         CheckShape(fn, "loop values");
+        void PropagateClone(Node original, Node clone)
+        {
+            if (normalization.CopyInitializations.TryGetValue(original, out TypeSig? initType))
+                normalization.CopyInitializations[clone] = initType;
+            if (normalization.CopyInitializationCalls.TryGetValue(original, out var initCall))
+                normalization.CopyInitializationCalls[clone] = initCall;
+        }
         if (Environment.GetEnvironmentVariable("REWIND_NO_CLASS_SPLIT") == null && ClassMerges.Run(fn, IsClassOrMethodSlot,
-                fn.Regs.SharedPositions ? null : slot => _program.Model.ResolveUsageSlot(slot) != null, IsClosedValueClassSlot))
+                fn.Regs.SharedPositions ? null : slot => _program.Model.ResolveUsageSlot(slot) != null, IsClosedValueClassSlot, PropagateClone))
         {
             // The copies read their own slots now: those reads are the slots' values.
             _normalizer.CanonicalizeSlots(fn);
@@ -1206,11 +1213,18 @@ public sealed partial class MethodPipeline
             _normalizer.Cleanup(lifted.Function);
             (builder, result) = BuildRounds(lifted);
         }
+        void PropagateClone(Node original, Node clone)
+        {
+            if (lifted.Normalization.CopyInitializations.TryGetValue(original, out TypeSig? initType))
+                lifted.Normalization.CopyInitializations[clone] = initType;
+            if (lifted.Normalization.CopyInitializationCalls.TryGetValue(original, out var initCall))
+                lifted.Normalization.CopyInitializationCalls[clone] = initCall;
+        }
         // Code for two classes merged because their fields sit at the same offsets: un-merge and build again.
         for (int round = 0; round < 2 && (builder.MergedObjects.Count != 0 || builder.MergedFieldReceivers.Count != 0); round++)
         {
-            bool classMergeChanged = ClassMerges.SplitAt(lifted.Function, builder.MergedObjects);
-            classMergeChanged |= ClassMerges.SplitCheckedReceiverBlocks(lifted.Function, builder.MergedFieldReceivers);
+            bool classMergeChanged = ClassMerges.SplitAt(lifted.Function, builder.MergedObjects, PropagateClone);
+            classMergeChanged |= ClassMerges.SplitCheckedReceiverBlocks(lifted.Function, builder.MergedFieldReceivers, PropagateClone);
             if (!classMergeChanged) break;
             _normalizer.Cleanup(lifted.Function);
             (builder, result) = BuildRounds(lifted);
