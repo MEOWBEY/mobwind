@@ -56,6 +56,27 @@ def main() -> int:
     bundle = json.loads((out_dir / "gap-bundle.json").read_text(encoding="utf-8"))
     cs_dir = Path(args.cs_dir) if args.cs_dir and Path(args.cs_dir).is_dir() else None
 
+    # Optional enrichment from script-map.json and compile-check-report.json.
+    script_by_file: dict[str, dict] = {}
+    script_by_type: dict[str, dict] = {}
+    smap_path = out_dir / "script-map.json"
+    if smap_path.is_file():
+        for s in json.loads(smap_path.read_text(encoding="utf-8")).get("scripts", []):
+            sf = (s.get("source_file") or "").replace("\\", "/")
+            if sf:
+                script_by_file[sf] = s
+            if s.get("full_name"):
+                script_by_type[s["full_name"]] = s
+
+    roslyn_by_file: dict[str, list[dict]] = {}
+    cc_path = out_dir / "compile-check-report.json"
+    if cc_path.is_file():
+        cc = json.loads(cc_path.read_text(encoding="utf-8"))
+        for err in cc.get("errors", []):
+            ef = (err.get("file") or "").replace("\\", "/")
+            if ef:
+                roslyn_by_file.setdefault(ef, []).append(err)
+
     bundle_by_method = {m["method"]: m for m in bundle.get("methods", [])}
     p0_methods = [m for m in rmap.get("methods", []) if m.get("tier") == "P0"][: args.max_methods]
 
@@ -74,6 +95,10 @@ def main() -> int:
         snippet = find_cs_snippet(cs_dir, m.get("source_file"), m.get("short_name", ""))
         disasm = (b.get("disasm_preview") or [])[:40]
         recipes = b.get("recipes") or []
+        norm_sf = (m.get("source_file") or "").replace("\\", "/")
+        decl_type = full.split("::", 1)[0].split("/", 1)[0] if "::" in full else ""
+        s_info = script_by_file.get(norm_sf) or script_by_type.get(decl_type)
+        roslyn_errs = roslyn_by_file.get(norm_sf, [])[:5]
         pack = {
             "rank": idx,
             "method": full,
@@ -90,6 +115,9 @@ def main() -> int:
             "recipes": recipes,
             "mobwind_files": b.get("mobwind_files", []),
             "source_file": m.get("source_file"),
+            "unity_kind": s_info.get("unity_kind") if s_info else None,
+            "create_asset_menu": bool(s_info.get("has_create_asset_menu")) if s_info else False,
+            "roslyn_errors": roslyn_errs,
             "disasm_preview": disasm,
             "cs_snippet": snippet,
         }
@@ -98,10 +126,17 @@ def main() -> int:
         md.append(f"## {idx}. `{full}` (score {pack['priority_score']}, `{pack['status']}`)")
         md.append("")
         md.append(f"- **Can it work without it?** {pack['work_without_it']}")
+        if pack["unity_kind"]:
+            tag = f"`{pack['unity_kind']}`" + (" (`[CreateAssetMenu]`)" if pack["create_asset_menu"] else "")
+            md.append(f"- **Unity script:** {tag}")
         if pack["body_address"]:
             md.append(f"- **Native:** `{pack['body_address']}` (`{pack['body_size_bytes']} B`, token `{pack['metadata_token']}`)")
         if pack["source_file"]:
             md.append(f"- **Source file:** `{pack['source_file']}`")
+        if roslyn_errs:
+            md.append("- **Roslyn errors (same file):**")
+            for err in roslyn_errs:
+                md.append(f"  - `{err.get('code', '')}` (line {err.get('line', '?')}): {err.get('message', '')}")
         if pack["unidentified_native_targets"]:
             md.append(f"- **Unidentified targets:** " + ", ".join(f"`{t}`" for t in pack["unidentified_native_targets"]))
         if pack["categories"]:

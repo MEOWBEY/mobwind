@@ -14,6 +14,8 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import struct
+from collections import defaultdict
 from pathlib import Path
 
 UNITY_PREFIXES = (
@@ -55,7 +57,144 @@ MONO_BASE_RE = re.compile(
 )
 NS_RE = re.compile(r"^\s*namespace\s+(?P<ns>[A-Za-z0-9_.]+)", re.MULTILINE)
 CREATE_ASSET_MENU_RE = re.compile(r"\[\s*CreateAssetMenu\b")
+META_GUID_RE = re.compile(r"^guid:\s*([0-9a-fA-F]{32})\b", re.MULTILINE)
+MSCRIPT_RE = re.compile(r"m_Script:\s*\{fileID:\s*(-?\d+),\s*guid:\s*([0-9a-fA-F]{32}),\s*type:\s*\d+\}")
 UNITY_SCRIPT_BASES = {"MonoBehaviour", "ScriptableObject", "StateMachineBehaviour", "NetworkBehaviour"}
+
+
+def _md4_digest(data: bytes) -> bytes:
+    """Pure-Python MD4 (RFC 1320) for Unity's deterministic DLL script fileID hash."""
+    def lrot(x: int, n: int) -> int:
+        return ((x << n) | (x >> (32 - n))) & 0xFFFFFFFF
+
+    msg = bytearray(data)
+    bit_len = len(msg) * 8
+    msg.append(0x80)
+    while len(msg) % 64 != 56:
+        msg.append(0)
+    msg.extend(struct.pack("<Q", bit_len))
+
+    a, b, c, d = 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476
+    for off in range(0, len(msg), 64):
+        x = list(struct.unpack_from("<16I", msg, off))
+        aa, bb, cc, dd = a, b, c, d
+
+        for i in range(16):
+            s = (3, 7, 11, 19)[i % 4]
+            f = (b & c) | ((~b & 0xFFFFFFFF) & d)
+            a = lrot((a + f + x[i]) & 0xFFFFFFFF, s)
+            a, b, c, d = d, a, b, c
+
+        for i in range(16):
+            k = (i % 4) * 4 + (i // 4)
+            s = (3, 5, 9, 13)[i % 4]
+            f = (b & c) | (b & d) | (c & d)
+            a = lrot((a + f + x[k] + 0x5A827999) & 0xFFFFFFFF, s)
+            a, b, c, d = d, a, b, c
+
+        order = (0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15)
+        for i in range(16):
+            s = (3, 9, 11, 15)[i % 4]
+            f = b ^ c ^ d
+            a = lrot((a + f + x[order[i]] + 0x6ED9EBA1) & 0xFFFFFFFF, s)
+            a, b, c, d = d, a, b, c
+
+        a = (a + aa) & 0xFFFFFFFF
+        b = (b + bb) & 0xFFFFFFFF
+        c = (c + cc) & 0xFFFFFFFF
+        d = (d + dd) & 0xFFFFFFFF
+
+    return struct.pack("<4I", a, b, c, d)
+
+
+def unity_dll_file_id(namespace: str, class_name: str) -> int:
+    payload = f"s\x00\x00\x00{namespace}{class_name}".encode("utf-8")
+    return struct.unpack("<i", _md4_digest(payload)[:4])[0]
+
+
+def cross_reference_assetripper(export_dir: Path, primary: str, scripts: list[dict]) -> dict | None:
+    """Match script-map entries against AssetRipper .unity/.prefab/.asset m_Script references."""
+    assets_dir = export_dir / "Assets" if (export_dir / "Assets").is_dir() else export_dir
+    if not assets_dir.is_dir():
+        return None
+
+    # 1. Index .cs.meta GUIDs (script export mode)
+    guid_to_script: dict[str, dict] = {}
+    scripts_by_name: dict[str, list[dict]] = defaultdict(list)
+    for s in scripts:
+        scripts_by_name[s["class_name"]].append(s)
+
+    scripts_root = assets_dir / "Scripts" / primary
+    if scripts_root.is_dir():
+        for meta in scripts_root.rglob("*.cs.meta"):
+            m = META_GUID_RE.search(meta.read_text(encoding="utf-8", errors="ignore"))
+            if not m:
+                continue
+            cls = meta.name[:-8]  # strip .cs.meta
+            matches = scripts_by_name.get(cls, [])
+            if len(matches) == 1:
+                guid_to_script[m.group(1).lower()] = matches[0]
+
+    # 2. Index .dll.meta GUID + deterministic MD4 fileID (DLL export mode)
+    dll_meta = assets_dir / "Plugins" / f"{primary}.dll.meta"
+    dll_guid: str | None = None
+    dll_fid_to_script: dict[int, dict] = {}
+    if dll_meta.is_file():
+        m = META_GUID_RE.search(dll_meta.read_text(encoding="utf-8", errors="ignore"))
+        if m:
+            dll_guid = m.group(1).lower()
+            for s in scripts:
+                fid = unity_dll_file_id(s["namespace"], s["class_name"])
+                dll_fid_to_script[fid] = s
+
+    # Scan .unity, .prefab, and .asset YAML files for m_Script refs.
+    usage: dict[str, set[str]] = defaultdict(set)
+    script_by_full = {s["full_name"]: s for s in scripts}
+    scanned_assets = 0
+    for ext in ("*.unity", "*.prefab", "*.asset"):
+        for asset in assets_dir.rglob(ext):
+            scanned_assets += 1
+            try:
+                text = asset.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            if "m_Script:" not in text:
+                continue
+            rel_asset = str(asset.relative_to(assets_dir)).replace("\\", "/")
+            for fid_s, guid in MSCRIPT_RE.findall(text):
+                g = guid.lower()
+                hit = None
+                if dll_guid and g == dll_guid:
+                    hit = dll_fid_to_script.get(int(fid_s))
+                elif g in guid_to_script:
+                    hit = guid_to_script[g]
+                if hit:
+                    usage[hit["full_name"]].add(rel_asset)
+
+    rows = []
+    for full, assets in sorted(usage.items()):
+        s = script_by_full[full]
+        rows.append({
+            "full_name": full,
+            "unity_kind": s["unity_kind"],
+            "highest_gap_tier": s["highest_gap_tier"],
+            "has_rewind_note": s["has_rewind_note"],
+            "source_file": s["source_file"],
+            "asset_count": len(assets),
+            "sample_assets": sorted(assets)[:5],
+        })
+
+    rows.sort(key=lambda r: ({"P0": 0, "P1": 1, "P2": 2, "P3": 3, "CLEAN": 4}.get(r["highest_gap_tier"], 5), -r["asset_count"], r["full_name"]))
+    return {
+        "schema_version": 1,
+        "export_dir": str(export_dir),
+        "primary_assembly": primary,
+        "mode": "dll" if dll_guid else ("script" if guid_to_script else "unmatched"),
+        "scanned_asset_files": scanned_assets,
+        "matched_scripts": len(rows),
+        "flagged_scripts": sum(1 for r in rows if r["has_rewind_note"] or r["highest_gap_tier"] in ("P0", "P1")),
+        "rows": rows,
+    }
 
 
 def classify_assembly(name: str) -> str:
@@ -68,7 +207,7 @@ def classify_assembly(name: str) -> str:
     return "game_or_custom"
 
 
-def scan_scripts(src_dir: Path, assembly: str, gap_by_file: dict[str, str]) -> list[dict]:
+def scan_scripts(src_dir: Path, assembly: str, gap_by_file: dict[str, str], gap_by_type: dict[str, str]) -> list[dict]:
     asm_src = src_dir / assembly
     if not asm_src.is_dir():
         return []
@@ -97,7 +236,7 @@ def scan_scripts(src_dir: Path, assembly: str, gap_by_file: dict[str, str]) -> l
                 "source_file": rel,
                 "has_rewind_note": has_note,
                 "uses_rewind_unset": has_unset,
-                "highest_gap_tier": gap_by_file.get(rel, "CLEAN"),
+                "highest_gap_tier": gap_by_file.get(rel) or gap_by_type.get(f"{ns}.{cls}" if ns else cls, "CLEAN"),
             })
     return items
 
@@ -107,6 +246,7 @@ def main() -> int:
     ap.add_argument("out_dir", help="mobwind output directory")
     ap.add_argument("--assembly", help="Primary game assembly name (default: inferred from src/ subfolders)")
     ap.add_argument("--unity-version", default="", help="Optional Unity version label")
+    ap.add_argument("--assetripper-export", help="Optional AssetRipper ExportedProject dir for scene/prefab script audit")
     args = ap.parse_args()
 
     out_dir = Path(args.out_dir)
@@ -126,25 +266,33 @@ def main() -> int:
         if len(subdirs) == 1:
             primary = subdirs[0]
 
-    # Map source files to their highest recovery tier if recovery-map.json exists.
+    # Map source files and declaring top-level types to their highest recovery tier.
     tier_rank = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
     gap_by_file: dict[str, str] = {}
+    gap_by_type: dict[str, str] = {}
     rmap_path = out_dir / "recovery-map.json"
     rmap = json.loads(rmap_path.read_text(encoding="utf-8")) if rmap_path.is_file() else None
     if rmap:
         for m in rmap.get("methods", []):
-            sf = (m.get("source_file") or "").replace("\\", "/")
             t = m.get("tier")
-            if not sf or t not in tier_rank:
+            if t not in tier_rank:
                 continue
-            prev = gap_by_file.get(sf)
-            if prev is None or tier_rank[t] < tier_rank[prev]:
-                gap_by_file[sf] = t
+            sf = (m.get("source_file") or "").replace("\\", "/")
+            if sf:
+                prev = gap_by_file.get(sf)
+                if prev is None or tier_rank[t] < tier_rank[prev]:
+                    gap_by_file[sf] = t
+            full_method = m.get("method") or ""
+            if "::" in full_method:
+                decl_type = full_method.split("::", 1)[0].split("/", 1)[0]
+                prev_t = gap_by_type.get(decl_type)
+                if prev_t is None or tier_rank[t] < tier_rank[prev_t]:
+                    gap_by_type[decl_type] = t
 
     cc_path = out_dir / "compile-check-report.json"
     cc = json.loads(cc_path.read_text(encoding="utf-8")) if cc_path.is_file() else None
 
-    scripts = scan_scripts(src_dir, primary, gap_by_file) if primary and src_dir.is_dir() else []
+    scripts = scan_scripts(src_dir, primary, gap_by_file, gap_by_type) if primary and src_dir.is_dir() else []
 
     # Save script-map.json and script-map.tsv
     (out_dir / "script-map.json").write_text(json.dumps({
@@ -241,6 +389,33 @@ def main() -> int:
             f"- Tiers: `P0={rs.get('tiers', {}).get('P0', 0)}` (fix first), `P1={rs.get('tiers', {}).get('P1', 0)}`, `P2={rs.get('tiers', {}).get('P2', 0)}`, `P3={rs.get('tiers', {}).get('P3', 0)}` (safe to skip initially).",
             "",
         ])
+
+    if args.assetripper_export and primary and scripts:
+        audit = cross_reference_assetripper(Path(args.assetripper_export), primary, scripts)
+        if audit:
+            audit_path = out_dir / "scene-script-audit.json"
+            audit_path.write_text(json.dumps(audit, indent=2), encoding="utf-8")
+            flagged = [r for r in audit["rows"] if r["has_rewind_note"] or r["highest_gap_tier"] in ("P0", "P1", "P2")]
+            lines.extend([
+                "## 6. Missing / Incomplete / P0 Scripts Used by Scenes & Prefabs",
+                "",
+                f"- AssetRipper export: `{audit['export_dir']}` (mode: `{audit['mode']}`)",
+                f"- Scanned YAML assets (`.unity`, `.prefab`, `.asset`): **{audit['scanned_asset_files']}**",
+                f"- Scripts referenced in scenes/prefabs/assets: **{audit['matched_scripts']}** (**{audit['flagged_scripts']}** flagged `P0`/`P1` or containing `__Rewind.Note`)",
+                f"- Full audit: `{audit_path.name}`",
+                "",
+            ])
+            if flagged:
+                lines.append("| Script | Kind | Tier | Marker | Refs | Sample Asset |")
+                lines.append("|---|---|---|---|---:|---|")
+                for r in flagged[:30]:
+                    sample = r["sample_assets"][0] if r["sample_assets"] else ""
+                    lines.append(
+                        f"| `{r['full_name']}` | `{r['unity_kind']}` | `{r['highest_gap_tier']}` | "
+                        f"{'yes' if r['has_rewind_note'] else 'no'} | {r['asset_count']} | `{sample}` |"
+                    )
+                lines.append("")
+            print(f"wrote {audit_path} ({audit['matched_scripts']} matched, {audit['flagged_scripts']} flagged)")
 
     (out_dir / "UNITY-IMPORT-GUIDE.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"wrote {out_dir / 'UNITY-IMPORT-GUIDE.md'}")

@@ -58,13 +58,14 @@ Measured across **eight production Unity IL2CPP Android ARM64 builds** (metadata
   - `RefLocals` initializes multi-branch `ref` locals, rewrites invalid `(T)(ref x)` casts via `Unsafe.AsPointer` (`CS1525`), and strips stale default arguments before required parameters on compiler-generated local functions (`CS1737`).
 - **ARM64 Atomic & Receiver-Elided Recovery:** Recognizes inline 13-instruction ARM64 LL/SC `Interlocked.CompareExchange<T>` (`Arm64CompareExchangeShape.IsInlineLlScAtomic`) and reference CAS variants anchored to any GC dirty-bitmap table offset (`Arm64MarkOnlyWriteBarrierShape.MatchesAnyTableOffset` without downgrading existing `WriteBarrier` elision). Receiver-elided companion helpers (`BodyEmitter.ReceiverCompanions`) preserve recovered bodies honestly (retaining any `__Rewind` markers inside the companion) instead of collapsing callers into empty `throw null;` stubs.
   - `SourceFloatBoundaries.Dispose` handles transient Windows reader locks cleanly after export.
-- **Offline Recovery & Unity Tooling (`scripts/`):**
+- **Offline Recovery & Unified Unity Tooling (`scripts/`):**
+  - `recover-unity-project.py` — single-command orchestrator chaining metadata preflight, `mobwind`, optional external AssetRipper export (or `--assetripper-export` reuse), diagnostics, Unity `.asmdef` generation (`--emit-asmdef`), and scene/prefab script cross-referencing.
   - `compare-bench.py` — benchmark, regression, and wall-time comparator.
   - `build-gap-bundle.py` — JSON/Markdown gap bundle with metadata tokens, ARM64 disassembly slices, and grouped unidentified native targets.
   - `build-recovery-map.py` — game-agnostic **P0–P3** priority map with caller fan-in and marker audit.
-  - `export-p0-briefs.py` — compact per-P0-method context packs for humans and LLMs.
+  - `export-p0-briefs.py` — compact per-P0-method context packs enriched with `MonoBehaviour`/`ScriptableObject` tags and same-file Roslyn errors.
   - `build-compile-check.py` — two-pass Roslyn (`csc`) compile-readiness checker with stripped BCL attribute shims isolated under `compile-check/`.
-  - `build-unity-guide.py` — generates `UNITY-IMPORT-GUIDE.md`, `script-map.json`, and `script-map.tsv` (classifying game, third-party/UPM, and Unity/BCL assemblies and indexing `MonoBehaviour`/`ScriptableObject` scripts).
+  - `build-unity-guide.py` — generates `UNITY-IMPORT-GUIDE.md`, `script-map.json`/`.tsv`, and (with AssetRipper) `scene-script-audit.json` supporting both `.cs.meta` and deterministic MD4 `.dll.meta` script bindings.
 
 ---
 
@@ -97,16 +98,19 @@ The CLI builds to `src/Rewind.Cli/bin/Release/net10.0/rewind.dll` and the lab to
 ## Quick Start
 
 ```powershell
-# 1. Decompile an assembly to rebuilt DLLs + Unity-compatible C# 9 source
+# One-command unified workspace (decompile + diagnostics + Roslyn + P0 briefs + Unity guide + optional .asmdef / AssetRipper)
+python scripts/recover-unity-project.py `
+  --input <input> --out <out-dir> --assembly <AssemblyName> `
+  --emit-asmdef --assetripper-export <optional-ExportedProject>
+
+# Or run individual steps directly:
 dotnet src/Rewind.Cli/bin/Release/net10.0/rewind.dll decompile <input> `
   --assembly <AssemblyName> --csharp 9 --sanitize-names -o <out-dir>
-
-# 2. Generate gap bundle, priority map, Roslyn compile check, P0 briefs, and Unity guide
 python scripts/build-gap-bundle.py <out-dir>
 python scripts/build-recovery-map.py <out-dir>
 python scripts/build-compile-check.py <out-dir> --assembly <AssemblyName> --two-pass --update-map
-python scripts/export-p0-briefs.py <out-dir>
 python scripts/build-unity-guide.py <out-dir> --assembly <AssemblyName>
+python scripts/export-p0-briefs.py <out-dir> --cs-dir <out-dir>/src
 ```
 
 See [docs/RECOVERY-WORKFLOW.md](docs/RECOVERY-WORKFLOW.md) for the recommended recovery workflow and [docs/ARCHITECTURE-AND-ROADMAP.md](docs/ARCHITECTURE-AND-ROADMAP.md) for architecture notes and future direction.

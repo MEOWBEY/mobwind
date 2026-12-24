@@ -4,13 +4,24 @@ This guide applies to **any** standard Unity/IL2CPP build recovered with `mobwin
 
 ## 1. End-to-End Pipeline
 
+Use `scripts/recover-unity-project.py` to run the whole workflow in one reproducible command (gracefully skips AssetRipper when absent, or pass `--assetripper` / `--assetripper-export` to cross-reference `.unity`/`.prefab`/`.asset` script bindings):
+
+```powershell
+python scripts/recover-unity-project.py `
+  --input <authorized-unencrypted-apk-or-folder> `
+  --out <out-dir> `
+  --assembly <GameAssembly> `
+  --emit-asmdef `
+  --assetripper-export <optional-ExportedProject>
+```
+
 ```mermaid
 flowchart LR
     A["1. rewind decompile<br/>(--csharp 9 --sanitize-names)"] --> B["2. build-gap-bundle.py<br/>(disasm + recipes)"]
     B --> C["3. build-recovery-map.py<br/>(P0-P3 + fan-in)"]
     C --> D["4. build-compile-check.py<br/>(two-pass Roslyn check)"]
-    D --> E["5. build-unity-guide.py<br/>(script-map + import checklist)"]
-    E --> F["6. Fix P0 items &<br/>verify with compare-bench.py"]
+    D --> E["5. build-unity-guide.py<br/>(script-map + AssetRipper audit)"]
+    E --> F["6. export-p0-briefs.py<br/>(enriched with script + Roslyn tags)"]
 ```
 
 ## 2. How to Read `RECOVERY-MAP.md`
