@@ -32,6 +32,7 @@ public sealed partial class A64Lifter
     private readonly Dictionary<Block, int> _gates = [];
     private readonly Dictionary<Block, (int Region, long Selector, List<int> Lost)> _landings = [];
     private readonly Dictionary<Block, Dictionary<int, long>> _landingConstants = [];
+    private readonly Dictionary<Block, long> _clonedRethrowSlots = [];
     private ulong _beginCatch, _endCatch, _allocateException, _cxaThrow;
     private bool _importsKnown;
 
@@ -475,8 +476,73 @@ public sealed partial class A64Lifter
             foreach (A64Instruction ins in rawOf[b].Instructions)
                 if (ins.IsCall && !IsUnwindCall(ins) && RegionOfCall(ins.Address) is int u and >= 0) handlerCalls.Add((b, t, u));
         }
+        // When an inner handler's EndsCatch continuation jumps to a shared non-pad rethrow tail
+        // inside an outer handler (common when catch(E1) { ... } shares its __cxa_allocate_exception
+        // + __cxa_throw tail with an inner cleanup pad), clone that short self-contained ThrowsOut
+        // chain outside handlerOf so neither handler invariant is violated.
+        var padBlocks = pads.Select(p => blockAt[p]).ToHashSet();
         for (int t = 0; t < count; t++)
-            if (continuations[t].Any(handlerOf.ContainsKey)) return Fail("a catch continues inside a handler");
+        {
+            for (int ci = 0; ci < continuations[t].Count; ci++)
+            {
+                Block shared = continuations[t][ci];
+                if (!handlerOf.TryGetValue(shared, out int owner) || owner == t || padBlocks.Contains(shared))
+                    continue;
+                // Collect a small acyclic chain (<= 4 blocks, all non-pad blocks inside `owner`)
+                // whose only calls are __cxa_allocate_exception / __cxa_throw / unwind and ending in ThrowsOut.
+                var chain = new List<Block>();
+                var inChain = new HashSet<Block>();
+                Block? cur = shared;
+                bool okChain = true;
+                while (cur != null)
+                {
+                    if (chain.Count >= 4 || !inChain.Add(cur) || padBlocks.Contains(cur) ||
+                        !handlerOf.TryGetValue(cur, out int curOwner) || curOwner != owner ||
+                        !rawOf.TryGetValue(cur, out A64Block? curRaw) || curRaw.Instructions.Count > 24 ||
+                        curRaw.Instructions.Any(i => i.IsCall && !IsUnwindCall(i) &&
+                            !(i.Op == A64Op.Bl && (i.Target == _allocateException || i.Target == _cxaThrow))))
+                    { okChain = false; break; }
+                    chain.Add(cur);
+                    if (ThrowsOut(cur)) break;
+                    if (cur.Succs.Count != 1) { okChain = false; break; }
+                    cur = cur.Succs[0];
+                }
+                if (!okChain || chain.Count == 0 || !ThrowsOut(chain[^1])) continue;
+                var enders = handlerOf.Where(kv => kv.Value == t && EndsCatch(kv.Key) && kv.Key.Succs.Contains(shared))
+                    .Select(kv => kv.Key).ToList();
+                if (enders.Count == 0) continue;
+                var clones = new Block[chain.Count];
+                long rethrowSlot = -0x380000L - 0x1000L * _clonedRethrowSlots.Count;
+                for (int k = 0; k < chain.Count; k++)
+                {
+                    var clone = new Block { Id = _fn.Blocks.Count, Start = chain[k].Start, End = chain[k].End, Scope = -1 };
+                    _fn.Blocks.Add(clone);
+                    parentBlocks.Add(clone);
+                    rawOf[clone] = rawOf[chain[k]];
+                    _clonedRethrowSlots[clone] = rethrowSlot;
+                    clones[k] = clone;
+                    if (k > 0)
+                    {
+                        clones[k - 1].Succs.Add(clone);
+                        clone.Preds.Add(clones[k - 1]);
+                    }
+                }
+                foreach (Block ender in enders)
+                {
+                    for (int si = 0; si < ender.Succs.Count; si++)
+                        if (ReferenceEquals(ender.Succs[si], shared))
+                        {
+                            ender.Succs[si] = clones[0];
+                            clones[0].Preds.Add(ender);
+                        }
+                    shared.Preds.RemoveAll(p => ReferenceEquals(p, ender));
+                }
+                continuations[t][ci] = clones[0];
+            }
+        }
+        for (int t = 0; t < count; t++)
+            if (continuations[t].FirstOrDefault(handlerOf.ContainsKey) is { } inside)
+                return Fail("a catch continues inside a handler" + (Environment.GetEnvironmentVariable("REWIND_EH_DEBUG") != null ? $" (t={t} pad=0x{pads[primary[t]]:X} -> s=0x{inside.Start:X} in h={handlerOf[inside]} pad=0x{pads[primary[handlerOf[inside]]]:X})" : ""));
 
         // Which regions the calls of each block of the function's own code belong to (-1: none).
         var callRegions = new Dictionary<Block, HashSet<int>>();
@@ -700,6 +766,21 @@ public sealed partial class A64Lifter
                             shimQueue.Enqueue(p);
                         }
                     }
+                }
+            }
+            // If a sibling/nested handler's continuation shim still enters this body away from `entry`,
+            // give the region a unique synthetic dispatch entry via ResolveMultiEntryRegion.
+            if (!NoMultiEntryTries && outer == entry.Scope &&
+                body.Any(b => !ReferenceEquals(b, entry) && b.Preds.Any(p => !body.Contains(p) && !dropped.Contains(p) && !NestedHandler(p))))
+            {
+                Block savedEntry = entry;
+                HashSet<Block> savedBody = body;
+                if (!ResolveMultiEntryRegion(t, ref entry, ref body, outer, requiredCalls[t], requiredCalls,
+                        callRegions, handlerOf, dropped, found, made, forceTrim: true) ||
+                    body.Any(b => b.Scope != outer))
+                {
+                    entry = savedEntry;
+                    body = savedBody;
                 }
             }
             foreach (Block b in body)
@@ -967,7 +1048,18 @@ public sealed partial class A64Lifter
     /// <summary>The runtime's own calls in a handler: they stand for the catch and are not calls of the program.</summary>
     private bool LiftUnwindCall(in A64Instruction i)
     {
-        if (!IsUnwindCall(i) || (_block.Scope & 1) == 0 || _block.Scope < 0) return false;
+        if (!IsUnwindCall(i)) return false;
+        // Outside a handler, only recognize __cxa_allocate_exception inside a proved cloned rethrow tail.
+        if ((_block.Scope & 1) == 0 || _block.Scope < 0)
+        {
+            if (i.Target == _allocateException && _clonedRethrowSlots.TryGetValue(_block, out long cloneSlot))
+            {
+                Clobber();
+                SetVar(0, _b.Add(Var(VarSp), C(VT.I64, cloneSlot)));
+                return true;
+            }
+            return false;
+        }
         int region = _block.Scope >> 1;
         Clobber();
         if (i.Target == _beginCatch)

@@ -61,6 +61,30 @@ internal static class RefLocals
             cast.ReplaceWith(new CastExpression(cast.Type.Clone(), new ParenthesizedExpression(toUIntPtr)));
             given++;
         }
+        // Lowered C# local functions can have a hoisted "ref <>c__DisplayClass" parameter appended
+        // after an optional parameter with a default value (CS1737). In lowered IL every call site
+        // passes all arguments explicitly, so drop the stale default before any required parameter.
+        foreach (MethodDeclaration method in tree.Descendants.OfType<MethodDeclaration>())
+        {
+            bool generated = method.Attributes.SelectMany(s => s.Attributes)
+                .Any(a => a.Type.ToString().Contains("CompilerGenerated", StringComparison.Ordinal));
+            if (!generated) continue;
+            var parameters = method.Parameters.ToList();
+            bool sawRequiredFromEnd = false;
+            for (int i = parameters.Count - 1; i >= 0; i--)
+            {
+                if (parameters[i].DefaultExpression == null)
+                {
+                    sawRequiredFromEnd = true;
+                    continue;
+                }
+                if (sawRequiredFromEnd)
+                {
+                    parameters[i].DefaultExpression = null;
+                    given++;
+                }
+            }
+        }
         return given;
     }
 }

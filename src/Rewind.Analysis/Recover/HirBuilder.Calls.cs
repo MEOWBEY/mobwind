@@ -897,6 +897,13 @@ public sealed partial class HirBuilder
         return address != 0;
     }
 
+    private static bool IsExceptionClass(TypeSig type, TypeDef baseException)
+    {
+        for (TypeDef? cur = type.Definition; cur != null; cur = cur.BaseType?.Definition)
+            if (ReferenceEquals(cur, baseException)) return true;
+        return false;
+    }
+
     private void EmitCall(Node call, bool tail)
     {
         if (EmitCopyInitializationBoundary(call)) return;
@@ -3674,13 +3681,23 @@ public sealed partial class HirBuilder
             {
                 // In a catch handler IL2CPP passes an exception on by throwing a copy of its wrapper: the first
                 // argument points at a frame slot that was just given the caught exception.
-                if (a0 != null && IsFrameAddress(a0, out int copyAt) && StoredBefore(call, copyAt) is { } stored &&
-                    CaughtExceptionOf(stored) is { } thrown &&
-                    _h.TryRegions.Values.FirstOrDefault(r => ReferenceEquals(r.Exception, thrown)) is { } caughtIn &&
-                    InHandlerOf(call.Block!.Scope, caughtIn.Index))
+                if (a0 != null && IsFrameAddress(a0, out int copyAt) && StoredBefore(call, copyAt) is { } stored)
                 {
-                    Emit(new HThrow(null), call.Addr);
-                    return;
+                    if (CaughtExceptionOf(stored) is { } thrown &&
+                        _h.TryRegions.Values.FirstOrDefault(r => ReferenceEquals(r.Exception, thrown)) is { } caughtIn &&
+                        InHandlerOf(call.Block!.Scope, caughtIn.Index))
+                    {
+                        Emit(new HThrow(null), call.Addr);
+                        return;
+                    }
+                    // A hoisted/cloned rethrow tail outside the handler can still pass a typed Exception object.
+                    if (Eval(stored) is SVal { Expr: { Type: { } exType } exExpr } &&
+                        _m.FindType("System.Exception") is { } baseEx && IsReference(exType) &&
+                        IsExceptionClass(exType, baseEx))
+                    {
+                        Emit(new HThrow(exExpr), call.Addr);
+                        return;
+                    }
                 }
                 Problem("C++ exception thrown by native code");
                 Emit(new HThrow(new HOpaque("cxx_throw")), call.Addr);

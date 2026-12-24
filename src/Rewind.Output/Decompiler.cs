@@ -206,6 +206,8 @@ public static partial class Decompiler
             }
             // Recovered on several threads; written into the assemblies, counted and reported here, one after
             // the other in the order of the methods, so that the output does not depend on the threads.
+            var reportRows = new Dictionary<int, string>();
+            var methodStates = new Dictionary<int, (string Status, int Problems, string? Why, ulong[] UnknownTargets)>();
             RecoveryThreads.Run(program, work.Count, options.Threads,
                 (pipeline, i) =>
                 {
@@ -240,7 +242,7 @@ public static partial class Decompiler
                             if (generic.Problems.Count != 0)
                             {
                                 sharedGaps.Add(method);
-                                report.AppendLine(Row("generic, gaps", method, string.Join(" | ", generic.Problems.Distinct().Take(6))));
+                                reportRows[i] = Row("generic, gaps", method, string.Join(" | ", generic.Problems.Distinct().Take(6)));
                                 if (!genericGaps)
                                 {
                                     evidence.Record(method, work[i].Shared!.Address, "generic_gaps_not_emitted", generic);
@@ -249,13 +251,13 @@ public static partial class Decompiler
                             }
                             string? refused = bodies.Emit(method, generic);
                             evidence.Record(method, work[i].Shared!.Address, refused != null ? "not_emitted" : generic.Problems.Count == 0 ? "clean" : "gaps", generic, refused);
-                            if (refused != null) report.AppendLine(Row("generic, not emitted", method, refused));
+                            if (refused != null) reportRows[i] = Row("generic, not emitted", method, refused);
                             else if (generic.Problems.Count == 0) result.GenericClean++;
                             else result.GenericWithGaps++;
                         }
                         catch (Exception e) when (e is not OutOfMemoryException and not StackOverflowException)
                         {
-                            report.AppendLine(Row("generic, failed", method, $"{e.GetType().Name}: {e.Message}"));
+                            reportRows[i] = Row("generic, failed", method, $"{e.GetType().Name}: {e.Message}");
                             evidence.Record(method, work[i].Shared!.Address, "failed", recovered.Recovered, $"{e.GetType().Name}: {e.Message}");
                         }
                         return;
@@ -272,22 +274,89 @@ public static partial class Decompiler
                         {
                             result.NotEmitted++;
                             result.EmitFailures[why] = result.EmitFailures.GetValueOrDefault(why) + 1;
-                            report.AppendLine(Row("not emitted", method, why));
+                            reportRows[i] = Row("not emitted", method, why);
+                            methodStates[i] = ("not_emitted", h.Problems.Count, why, []);
                         }
-                        else if (h.Problems.Count == 0) result.Clean++;
+                        else if (h.Problems.Count == 0)
+                        {
+                            result.Clean++;
+                            methodStates[i] = ("clean", 0, null, []);
+                        }
                         else
                         {
                             result.WithGaps++;
-                            report.AppendLine(Row("gaps", method, string.Join(" | ", h.Problems.Distinct().Take(6))));
+                            reportRows[i] = Row("gaps", method, string.Join(" | ", h.Problems.Distinct().Take(6)));
+                            ulong[] unknowns = h.UnidentifiedNativeCalls.Select(c => c.TargetAddress).Distinct().ToArray();
+                            methodStates[i] = ("gaps", h.Problems.Count, null, unknowns);
                         }
                     }
                     catch (Exception e) when (e is not OutOfMemoryException and not StackOverflowException)
                     {
                         result.Crashed++;
-                        report.AppendLine(Row("failed", method, $"{e.GetType().Name}: {e.Message}"));
+                        reportRows[i] = Row("failed", method, $"{e.GetType().Name}: {e.Message}");
                         evidence.Record(method, method.Address, "failed", recovered.Recovered, $"{e.GetType().Name}: {e.Message}");
                     }
                 });
+            // Deterministic global fixed-point retry: re-run any method whose Pass 1 body still called
+            // an unidentified native target that another thread/method subsequently proved unconditionally.
+            // Keeps parallel recovery 100% order-independent with near-zero cost.
+            if (Environment.GetEnvironmentVariable("REWIND_NO_GLOBAL_COPY_RETRY") == null)
+            {
+                for (int retryRound = 0; retryRound < 2; retryRound++)
+                {
+                    int[] retryIndices = methodStates
+                        .Where(kv => kv.Value.Status == "gaps" && kv.Value.UnknownTargets.Any(t => program.TryGetUnconditionalCopy(t, out _)))
+                        .Select(kv => kv.Key)
+                        .OrderBy(k => k)
+                        .ToArray();
+                    if (retryIndices.Length == 0) break;
+                    int improved = 0;
+                    RecoveryThreads.Run(program, retryIndices.Length, options.Threads,
+                        (pipeline, slot) =>
+                        {
+                            int wi = retryIndices[slot];
+                            try
+                            {
+                                HMethod h2 = pipeline.Recover(work[wi].Method);
+                                return (Recovered: h2, Failure: (Exception?)null);
+                            }
+                            catch (Exception e) when (e is not OutOfMemoryException and not StackOverflowException)
+                            {
+                                return (Recovered: (HMethod?)null, Failure: e);
+                            }
+                        },
+                        (slot, res) =>
+                        {
+                            if (res.Failure != null || res.Recovered == null) return;
+                            int wi = retryIndices[slot];
+                            MethodDef method = work[wi].Method;
+                            var prev = methodStates[wi];
+                            HMethod h2 = res.Recovered;
+                            if (h2.Problems.Count >= prev.Problems) return;
+                            string? why = bodies.Emit(method, h2);
+                            if (why != null) return;
+                            improved++;
+                            evidence.Replace(method, method.Address, h2.Problems.Count == 0 ? "clean" : "gaps", h2, null);
+                            if (h2.Problems.Count == 0)
+                            {
+                                result.WithGaps--;
+                                result.Clean++;
+                                reportRows.Remove(wi);
+                                methodStates[wi] = ("clean", 0, null, []);
+                            }
+                            else
+                            {
+                                reportRows[wi] = Row("gaps", method, string.Join(" | ", h2.Problems.Distinct().Take(6)));
+                                methodStates[wi] = ("gaps", h2.Problems.Count, null,
+                                    h2.UnidentifiedNativeCalls.Select(c => c.TargetAddress).Distinct().ToArray());
+                            }
+                        });
+                    options.Log($"global copy retry round {retryRound + 1}: checked {retryIndices.Length}, improved {improved}");
+                    if (improved == 0) break;
+                }
+            }
+            foreach (var (_, line) in reportRows.OrderBy(kv => kv.Key))
+                report.AppendLine(line);
             ClosedArraySpecializations.Run(model,program,emitter,bodies,work.Select(w=>w.Method),sharedGaps,options);
             options.Log($"method bodies: {result.Methods} with native code, {result.Clean} recovered completely, {result.WithGaps} with gaps marked in the output, " +
                         $"{result.NotEmitted + result.Crashed} left as stubs ({sw.ElapsedMilliseconds} ms)");
@@ -590,6 +659,7 @@ public static partial class Decompiler
                         if (!fieldKeyword) Interlocked.Add(ref storageNamed, backingFields.Apply(tree));
                         Interlocked.Add(ref initializersMoved, ConstructorInitializers.Apply(tree));
                         if (hasMarkers) Interlocked.Add(ref refLocalsGiven, RefLocals.Apply(tree));
+                        FlattenNestedGuards.Apply(tree);
                         sanitizer?.Apply(tree);
                         var writer = new StringWriter();
                         tree.AcceptVisitor(new CSharpOutputVisitor(writer, format));

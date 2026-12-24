@@ -109,6 +109,7 @@ public sealed partial class A64Lifter : IMachineLifter
         _keptPadRegions.Clear();
         _entryDispatches.Clear();
         _entryStores.Clear();
+        _clonedRethrowSlots.Clear();
         _landingConstants.Clear();
         _landingProofRejections.Clear();
         _decided.Clear();

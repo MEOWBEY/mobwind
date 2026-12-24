@@ -29,6 +29,14 @@ internal sealed class RecoveryEvidence(Il2CppModel model, ProgramAnalysis? progr
             throw new InvalidOperationException($"Duplicate recovery evidence for method definition {method.Index}");
     }
 
+    public void Replace(MethodDef method, ulong bodyAddress, string status, HMethod? recovered = null, string? reason = null)
+    {
+        _outcomes[method.Index] = new Outcome(status, bodyAddress, reason,
+            recovered?.Problems.Distinct().ToArray() ?? [],
+            recovered?.Notes.Distinct().ToArray() ?? [],
+            recovered?.UnidentifiedNativeCalls.Distinct().OrderBy(c => c.InstructionAddress).ThenBy(c => c.TargetAddress).ToArray() ?? []);
+    }
+
     private static string Hex(ulong v) => $"0x{v:X}";
 
     public void Write(string directory)

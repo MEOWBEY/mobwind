@@ -267,8 +267,25 @@ public sealed partial class ProgramAnalysis
     private readonly Dictionary<(ulong, string), bool> _copiesOf = [];
     private readonly HashSet<(ulong, string)> _copiesInProgress = [];
     private readonly Dictionary<(ulong, string), long> _copyFailures = [];
+    private System.Collections.Concurrent.ConcurrentDictionary<ulong, MethodDef?> _unconditionalCopies = new();
     private long _copyProofGeneration;
     internal long CopyProofBudgetVersion { get; set; }
+
+    /// <summary>
+    /// Returns a unique non-generic <see cref="MethodDef"/> already proved across any caller to
+    /// have the exact unconditional complete ordered body at <paramref name="address"/>.
+    /// Poisoned (returns false) if two distinct definitions ever matched the same address.
+    /// </summary>
+    public bool TryGetUnconditionalCopy(ulong address, out MethodDef method)
+    {
+        if (_unconditionalCopies.TryGetValue(address, out MethodDef? found) && found != null)
+        {
+            method = found;
+            return true;
+        }
+        method = null!;
+        return false;
+    }
 
     /// <summary>
     /// Whether the unlisted function at <paramref name="address"/> does what a listed method does, as far as
@@ -359,6 +376,13 @@ public sealed partial class ProgramAnalysis
         {
             _copiesOf[copyKey] = true;
             _copyProofGeneration++;
+            if (named == null && !initializersEstablished && !receiverObserved && !directCall)
+            {
+                _unconditionalCopies.AddOrUpdate(
+                    address,
+                    method,
+                    (_, existing) => ReferenceEquals(existing, method) ? existing : null);
+            }
         }
         // Nested failures can depend on the current visiting set; budget failures can depend on
         // work spent on siblings. Neither is a stable negative. Independent failures are reusable
@@ -642,6 +666,7 @@ public sealed partial class ProgramAnalysis
         ForwardedInsts = source.ForwardedInsts;
         ExactCopies = source.ExactCopies;
         _managedOutlineCopies = source._managedOutlineCopies;
+        _unconditionalCopies = source._unconditionalCopies;
         InlineCopies = source.InlineCopies;
         NearCopies = source.NearCopies;
         FrameHints = source.FrameHints;

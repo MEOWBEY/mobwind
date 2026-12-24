@@ -24,6 +24,22 @@ public sealed partial class HirBuilder
         if (_m.Image.Arch != CpuArch.Arm64 || !permitted || _p.NamedVerifier == null) return null;
         ulong size = _p.SizeBound(address);
         if (size is 0 or > 32768) return null;
+        // Reuse any unique unconditional complete-body proof already established elsewhere in the
+        // program (O(1) cross-function propagation; still verified for input/initializer safety).
+        if (!_p.VerifyingCopyDependencies && _p.TryGetUnconditionalCopy(address, out MethodDef? knownCopy) &&
+            CompleteBodyIdentity.Eligible(knownCopy, initializersEstablished: false))
+        {
+            MethodAbi knownAbi = _p.Abi.For(knownCopy, [], []);
+            if (knownAbi.Known && !knownAbi.UsesFullySharedRuntime &&
+                (knownCopy.IsStatic || knownAbi.This is { Position: 0 }) &&
+                CopyInputsPresent(call, knownAbi) &&
+                CopyInitializersEstablished(call, knownCopy, out _))
+            {
+                ProvenCopyCalls[call] = (address, knownCopy);
+                _h.Notes.Add($"call target 0x{address:X} has the complete ordered body of {knownCopy.FullName}");
+                return new CallTarget { Methods = [knownCopy] };
+            }
+        }
         var receiverTypes = new HashSet<TypeDef>();
         var staticOwners = new HashSet<TypeDef>();
         bool Chain(TypeDef? first, HashSet<TypeDef> into)
@@ -105,16 +121,18 @@ public sealed partial class HirBuilder
             }
         }
         // When a value-type field address lost its static type (e.g. `&this.__t__builder` inside
-        // an async state-machine catch handler), nominate non-generic, non-primitive value-type
-        // instance fields of the declaring type; complete ordered body identity still decides.
-        if (receiverTypes.Count == 0)
+        // an async state-machine catch handler collapsed to untyped or to the enclosing struct `this`),
+        // nominate non-generic, non-primitive value-type instance fields of the declaring type;
+        // complete ordered body identity still decides every candidate.
+        if (receiverTypes.Count == 0 ||
+            (receiverTypes.Count == 1 && receiverTypes.Contains(_method.DeclaringType) && _method.DeclaringType.IsValueType))
         {
             var fieldStructs = _method.DeclaringType.Fields
                 .Where(f => !f.IsStatic && f.Type is { IsValueType: true, ContainsGenericParameter: false } and not PrimitiveSig &&
                     f.Type.Definition is { IsEnum: false, GenericParameters.Length: 0 })
                 .Select(f => f.Type.Definition!)
                 .Distinct()
-                .Take(8);
+                .Take(16);
             foreach (TypeDef fieldStruct in fieldStructs)
                 receiverTypes.Add(fieldStruct);
         }
