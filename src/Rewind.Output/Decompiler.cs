@@ -260,12 +260,16 @@ public static partial class Decompiler
             // the other in the order of the methods, so that the output does not depend on the threads.
             var reportRows = new Dictionary<int, string>();
             var methodStates = new Dictionary<int, (string Status, int Problems, string? Why, ulong[] UnknownTargets)>();
+            int slowMethodMs = int.TryParse(Environment.GetEnvironmentVariable("REWIND_SLOW_METHOD_MS"), out int sm) ? sm : 0;
             RecoveryThreads.Run(program, work.Count, options.Threads,
                 (pipeline, i) =>
                 {
+                    Stopwatch? sw = slowMethodMs > 0 ? Stopwatch.StartNew() : null;
                     try
                     {
                         HMethod recovered = work[i].Shared is { } open ? pipeline.Recover(open) : pipeline.Recover(work[i].Method);
+                        if (sw != null && sw.ElapsedMilliseconds >= slowMethodMs)
+                            options.Log($"slow: work={i}; ms={sw.ElapsedMilliseconds}; method={work[i].Method.FullName}; addr=0x{(work[i].Shared?.Address ?? work[i].Method.Address):X}");
                         return (Recovered: recovered, Failure: (Exception?)null,
                             NativeCache: i % 256 == 0 ? pipeline.NativeProofCacheStatistics : null);
                     }

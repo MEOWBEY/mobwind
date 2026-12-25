@@ -715,10 +715,16 @@ internal static class UnityCompatFixes
                             srcAe.Right is IdentifierExpression srcRhs && srcRhs.Identifier == srcName;
                         if (assignsToken && assignsSrc && ts[2] is GotoStatement g)
                         {
-                            // Only replace when the target label's next statement is `uniTaskSource.GetResult(...)`
+                            // Only replace when the target label's next executable statement (skipping uninitialized
+                            // local decls such as `IUniTaskSource uniTaskSource; ushort token;`) is `uniTaskSource.GetResult(...)`.
                             var labelIdx = stmts.FindIndex(st => st is LabelStatement ls && ls.Label == g.Label);
-                            if (labelIdx >= 0 && labelIdx + 1 < stmts.Count &&
-                                stmts[labelIdx + 1] is ExpressionStatement
+                            int grIdx = labelIdx + 1;
+                            while (labelIdx >= 0 && grIdx < stmts.Count &&
+                                   stmts[grIdx] is VariableDeclarationStatement uvd &&
+                                   uvd.Variables.All(v => v.Initializer == null))
+                                grIdx++;
+                            if (labelIdx >= 0 && grIdx < stmts.Count &&
+                                stmts[grIdx] is ExpressionStatement
                                 {
                                     Expression: InvocationExpression
                                     {
@@ -730,7 +736,7 @@ internal static class UnityCompatFixes
                                 var getResultStmt = new ExpressionStatement(new InvocationExpression(
                                     new MemberReferenceExpression(new IdentifierExpression(awaiterId.Identifier), "GetResult")));
                                 stmts[i].ReplaceWith(getResultStmt);
-                                if (labelIdx + 2 < stmts.Count && stmts[labelIdx + 2] is GotoStatement endGoto)
+                                if (grIdx + 1 < stmts.Count && stmts[grIdx + 1] is GotoStatement endGoto)
                                 {
                                     stmts[k].ReplaceWith(endGoto.Clone());
                                 }
@@ -758,23 +764,92 @@ internal static class UnityCompatFixes
                 {
                     if (stmts[i] is LabelStatement ls &&
                         rewrittenGetResultLabels.Contains(ls.Label) &&
-                        !liveLabels.Contains(ls.Label) &&
-                        stmts[i + 1] is ExpressionStatement
-                        {
-                            Expression: InvocationExpression
-                            {
-                                Target: MemberReferenceExpression { MemberName: "GetResult" }
-                            }
-                        })
+                        !liveLabels.Contains(ls.Label))
                     {
-                        bool hasTrailingGoto = i + 2 < stmts.Count && stmts[i + 2] is GotoStatement;
-                        stmts[i].Remove();
-                        stmts[i + 1].Remove();
-                        if (hasTrailingGoto) stmts[i + 2].Remove();
-                        stmts = block.Statements.ToList();
-                        i--;
+                        int grIdx = i + 1;
+                        while (grIdx < stmts.Count && stmts[grIdx] is VariableDeclarationStatement uvd && uvd.Variables.All(v => v.Initializer == null))
+                            grIdx++;
+                        if (grIdx < stmts.Count &&
+                            stmts[grIdx] is ExpressionStatement
+                            {
+                                Expression: InvocationExpression
+                                {
+                                    Target: MemberReferenceExpression { MemberName: "GetResult" }
+                                }
+                            })
+                        {
+                            bool hasTrailingGoto = grIdx + 1 < stmts.Count && stmts[grIdx + 1] is GotoStatement;
+                            stmts[i].Remove();
+                            stmts[grIdx].Remove();
+                            if (hasTrailingGoto) stmts[grIdx + 1].Remove();
+                            stmts = block.Statements.ToList();
+                            i--;
+                        }
                     }
                 }
+            }
+        }
+
+        // 2e. Direct UniTask token/source rewrap:
+        //     num = (ushort)u.token; [long num8 = num;] awaiter = new UniTask(u.source, (short)num8).GetAwaiter();
+        //     if (u.source != null && u.source.GetStatus((short)num8) == UniTaskStatus.Pending)
+        //     -> awaiter = u.GetAwaiter(); if (!awaiter.IsCompleted)
+        foreach (BlockStatement block in tree.Descendants.OfType<BlockStatement>().ToList())
+        {
+            var stmts = block.Statements.ToList();
+            for (int i = 0; i + 2 < stmts.Count; i++)
+            {
+                if (stmts[i] is not ExpressionStatement { Expression: AssignmentExpression tokAssign } ||
+                    tokAssign.Left is not IdentifierExpression tokVar ||
+                    tokAssign.Right is not CastExpression { Expression: MemberReferenceExpression { MemberName: "token", Target: IdentifierExpression uId } })
+                    continue;
+                int awIdx = i + 1;
+                string tokAlias = tokVar.Identifier;
+                if (awIdx < stmts.Count &&
+                    stmts[awIdx] is VariableDeclarationStatement { Variables.Count: 1 } aliasDecl &&
+                    aliasDecl.Variables.First().Initializer is IdentifierExpression aRhs &&
+                    aRhs.Identifier == tokVar.Identifier)
+                {
+                    tokAlias = aliasDecl.Variables.First().Name;
+                    awIdx++;
+                }
+                if (awIdx + 1 >= stmts.Count) continue;
+                if (stmts[awIdx] is not ExpressionStatement { Expression: AssignmentExpression awAssign } ||
+                    awAssign.Right is not InvocationExpression
+                    {
+                        Target: MemberReferenceExpression
+                        {
+                            MemberName: "GetAwaiter",
+                            Target: ObjectCreateExpression { Arguments: var cArgs } oce,
+                        },
+                        Arguments.Count: 0,
+                    } || cArgs.Count != 2 || !oce.Type.ToString().EndsWith("UniTask", StringComparison.Ordinal))
+                    continue;
+                var ca = cArgs.ToList();
+                if (ca[0] is not MemberReferenceExpression { MemberName: "source", Target: IdentifierExpression uId2 } ||
+                    uId2.Identifier != uId.Identifier)
+                    continue;
+                if (ca[1] is not CastExpression { Expression: IdentifierExpression tokArg } ||
+                    (tokArg.Identifier != tokAlias && tokArg.Identifier != tokVar.Identifier))
+                    continue;
+                if (stmts[awIdx + 1] is not IfElseStatement ifStmt) continue;
+                bool isAnd = ifStmt.Condition is BinaryOperatorExpression { Operator: BinaryOperatorType.ConditionalAnd };
+                bool isOr = ifStmt.Condition is BinaryOperatorExpression { Operator: BinaryOperatorType.ConditionalOr };
+                if (!isAnd && !isOr) continue;
+                string condStr = ifStmt.Condition.ToString();
+                if (!condStr.Contains($"{uId.Identifier}.source", StringComparison.Ordinal) ||
+                    !condStr.Contains("GetStatus", StringComparison.Ordinal) ||
+                    !condStr.Contains("Pending", StringComparison.Ordinal))
+                    continue;
+                awAssign.Right = new InvocationExpression(
+                    new MemberReferenceExpression(new IdentifierExpression(uId.Identifier), "GetAwaiter"));
+                Expression isComp = new MemberReferenceExpression(awAssign.Left.Clone(), "IsCompleted");
+                ifStmt.Condition = isAnd ? new UnaryOperatorExpression(UnaryOperatorType.Not, isComp) : isComp;
+                stmts[i].Remove();
+                if (awIdx == i + 2) stmts[i + 1].Remove();
+                count++;
+                stmts = block.Statements.ToList();
+                i = Math.Max(-1, i - 1);
             }
         }
 
