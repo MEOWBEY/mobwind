@@ -39,6 +39,8 @@ public sealed class DecompileOptions
     public bool RawClosures;
     /// <summary>Preserve explicit single-precision rounding in C# output.</summary>
     public bool PreserveFloatBoundaries = true;
+    /// <summary>Apply opt-in semantics-preserving AST normalizations for real Unity/netstandard2.1/UniTask builds.</summary>
+    public bool UnityCompat;
     /// <summary>Optional exact top-level type filter for source-only export.</summary>
     public HashSet<string>? SourceTypes;
     /// <summary>
@@ -659,8 +661,9 @@ public static partial class Decompiler
             throw new InvalidDataException("one or more requested top-level source types were not found");
         Directory.CreateDirectory(targetDirectory);
         int errors = 0, iteratorsKept = 0, iteratorMethodsKept = 0, lambdaIteratorsKept = 0, closuresKept = 0, storageNamed = 0, hiddenDeclared = 0, hiddenNamed = 0,
-            refLocalsGiven = 0, initializersMoved = 0, precisionUsed = 0, sourceTypes = 0;
+            refLocalsGiven = 0, initializersMoved = 0, precisionUsed = 0, sourceTypes = 0, unityCompatRewrites = 0;
         var sourceDiagnostics = new ConcurrentBag<(string File, SourceDiagnostic Diagnostic)>();
+        var rvaFields = options.UnityCompat ? UnityCompatFixes.LoadRvaFields(assemblyPath) : null;
         var work = new ConcurrentQueue<(string File, FullTypeName Name)>(types);
         int workers = Math.Max(1, Math.Min(Environment.ProcessorCount, 1 + types.Count / 64));
         var threads = new List<Thread>();
@@ -749,6 +752,7 @@ public static partial class Decompiler
                         FlattenNestedGuards.Apply(tree);
                         SimplifyGotos.Apply(tree);
                         CSharp9Fixes.Apply(tree);
+                        if (options.UnityCompat) Interlocked.Add(ref unityCompatRewrites, UnityCompatFixes.Apply(tree, rvaFields));
                         sanitizer?.Apply(tree);
                         var writer = new StringWriter();
                         tree.AcceptVisitor(new CSharpOutputVisitor(writer, format));
@@ -772,6 +776,7 @@ public static partial class Decompiler
                     if (sourceImage.Calls != 0 && text.Contains(SourceFloatBoundaries.HelperName, StringComparison.Ordinal))
                         Interlocked.Exchange(ref precisionUsed, 1);
                     if (failed) Interlocked.Increment(ref errors);
+                    if (options.UnityCompat && string.IsNullOrWhiteSpace(text)) continue;
                     string file = Path.Combine(targetDirectory, item.File);
                     Directory.CreateDirectory(Path.GetDirectoryName(file)!);
                     File.WriteAllText(file, text);
@@ -800,6 +805,8 @@ public static partial class Decompiler
             log($"note:     {refLocalsGiven} \"ref\" variables that are set on more than one way declared as referring to __Rewind.Unset<T>.Value first: C# has no declaration of one without a place");
         if (storageNamed != 0)
             log($"note:     {storageNamed} uses of an automatic property's storage written as the property (found by its accessor's code: its name does not say which property it belongs to)");
+        if (unityCompatRewrites != 0)
+            log($"note:     {unityCompatRewrites} Unity/BCL/UniTask compatibility rewrites applied (--unity-compat)");
         File.WriteAllText(Path.Combine(targetDirectory, "source-diagnostics.tsv"), SourceDiagnosticReport(sourceDiagnostics));
         lock (result)
         {

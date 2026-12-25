@@ -43,6 +43,8 @@ internal static class Program
           --sanitize-names       decompile/source: in the source, write names that are no C# identifiers (compiler-made
                                  names, names a renaming tool left) as legal ones, the same one for the same name
                                  everywhere, and list them in name-map.tsv; the assemblies keep the original names
+          --unity-compat         decompile/source: normalize IL2CPP-internal BCL, UniTask, and ctor-call shapes
+                                 for real Unity/netstandard2.1/UPM compilation (opt-in; leaves assemblies intact)
           --signatures <path>    decompile: signature file or folder for recognizing runtime functions
           --burst-image <file>   decompile: original ARM64 ELF Burst AOT dependency (requires --burst-sha256)
           --burst-sha256 <hash>  decompile: complete SHA-256 of that exact dependency
@@ -60,7 +62,7 @@ internal static class Program
     {
         public string Command = "";
         public string? Input, OutDir, Metadata, Binary, Abi, Unity, Signatures, CSharp, BurstImage, BurstSha256, UnityImage, UnitySha256, BurstPackage, BurstPackageSha256, RetryIncomplete, MethodFilter;
-        public bool StateMachines, SanitizeNames, RawClosures, NoSourceFp32;
+        public bool StateMachines, SanitizeNames, RawClosures, NoSourceFp32, UnityCompat;
         public List<string> SourceTypes = [];
         public int Threads;
         public List<string> Assemblies = [];
@@ -175,6 +177,7 @@ internal static class Program
                 case "--csharp": o.CSharp = Next(); break;
                 case "--state-machines": o.StateMachines = true; break;
                 case "--sanitize-names": o.SanitizeNames = true; break;
+                case "--unity-compat": o.UnityCompat = true; break;
                 case "--raw-closures": o.RawClosures = true; break;
                 case "--no-source-fp32": o.NoSourceFp32 = true; break;
                 case "--source-type":
@@ -368,6 +371,7 @@ internal static class Program
         if (o.CSharp != null) options.Language = ParseLanguage(o.CSharp);
         options.StateMachines = o.StateMachines;
         options.SanitizeNames = o.SanitizeNames;
+        options.UnityCompat = o.UnityCompat;
         options.RawClosures = o.RawClosures;
         options.PreserveFloatBoundaries = !o.NoSourceFp32;
         options.RetryIncomplete = o.RetryIncomplete;
@@ -393,6 +397,7 @@ internal static class Program
         {
             StateMachines = o.StateMachines,
             SanitizeNames = o.SanitizeNames,
+            UnityCompat = o.UnityCompat,
             RawClosures = o.RawClosures,
             PreserveFloatBoundaries = !o.NoSourceFp32,
             SourceTypes = o.SourceTypes.Count == 0 ? null : new HashSet<string>(o.SourceTypes, StringComparer.Ordinal),

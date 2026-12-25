@@ -217,6 +217,78 @@ def write_markdown(path: Path, report: dict) -> None:
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
+def find_unity_rsp(unity_project: Path, assembly: str) -> tuple[Path, Path]:
+    """Locate Bee .rsp and matching Unity Editor Roslyn csc.dll for a Unity project."""
+    dag_root = unity_project / "Library" / "Bee" / "artifacts"
+    matches = sorted(dag_root.glob(f"*.dag/{assembly}.rsp"))
+    if not matches:
+        raise SystemExit(f"no Bee rsp found for '{assembly}' under {dag_root}")
+    rsp = matches[0]
+    # Infer Unity Editor root from the first Program Files reference inside the rsp.
+    text = rsp.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r'-r:"([^"]*?Editor/Data/)', text)
+    if not m:
+        raise SystemExit(f"could not infer Unity Editor Data dir from {rsp}")
+    data_dir = Path(m.group(1))
+    cscs = sorted(data_dir.glob("DotNetSdk/sdk/*/Roslyn/bincore/csc.dll"))
+    if not cscs:
+        raise SystemExit(f"could not find Roslyn csc.dll under {data_dir}")
+    return rsp, cscs[0]
+
+
+def run_unity_csc(
+    proj_dir: Path,
+    unity_project: Path,
+    cs_dir: Path,
+    assembly: str,
+    dotnet: str,
+    timeout: int,
+    exclude_files: list[str] | None = None,
+    tag: str = "unity",
+) -> tuple[int, str, Path]:
+    """Compile cs_dir against the EXACT references/defines of a real Unity project via Bee .rsp."""
+    exclude_set = {x.replace("\\", "/").lower() for x in (exclude_files or [])}
+    orig_rsp, csc_dll = find_unity_rsp(unity_project, assembly)
+    # Infer Unity's bundled dotnet.exe next to DotNetSdk.
+    unity_dotnet = csc_dll.parents[3] / ("dotnet.exe" if os.name == "nt" else "dotnet")
+    runner = str(unity_dotnet) if unity_dotnet.is_file() else dotnet
+
+    lines = []
+    for raw in orig_rsp.read_text(encoding="utf-8", errors="replace").splitlines():
+        s = raw.strip()
+        # Drop Unity's original source file entries and output paths.
+        if s.startswith('"Assets/') or s.startswith('"Packages/'):
+            continue
+        if s.startswith("-out:") or s.startswith("-refout:"):
+            continue
+        lines.append(raw)
+
+    proj_dir.mkdir(parents=True, exist_ok=True)
+    out_dll = proj_dir / f"{assembly}.unity-check.dll"
+    lines.insert(0, f'-out:"{out_dll.resolve().as_posix()}"')
+    for cs in sorted(cs_dir.rglob("*.cs")):
+        rel = cs.relative_to(cs_dir).as_posix()
+        if rel.lower() in exclude_set:
+            continue
+        lines.append(f'"{cs.resolve().as_posix()}"')
+
+    rsp_path = proj_dir / f"{assembly}.{tag}.rsp"
+    rsp_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    proc = subprocess.run(
+        [runner, "exec", str(csc_dll), "/nostdlib", "/noconfig", f"@{rsp_path}"],
+        cwd=str(unity_project),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+        timeout=timeout,
+    )
+    raw_log = proj_dir / f"roslyn-{tag}.log"
+    raw_log.write_text(proc.stdout, encoding="utf-8")
+    return proc.returncode, proc.stdout, raw_log
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Compile-check mobwind exported C# source with Roslyn")
     ap.add_argument("out_dir", help="mobwind output directory containing assemblies/ and src/")
@@ -224,6 +296,8 @@ def main() -> int:
     ap.add_argument("--lang-version", default="9.0", help="C# LangVersion (default: 9.0)")
     ap.add_argument("--dotnet", help="Path to dotnet executable")
     ap.add_argument("--dotnet-home", help="Optional DOTNET_CLI_HOME override")
+    ap.add_argument("--unity-project", help="Compile against a real Unity project's netstandard2.1 + UPM refs via Bee .rsp (catches real-Unity incompatibilities)")
+    ap.add_argument("--src-dir", help="Override source directory (default: <out_dir>/src/<assembly>)")
     ap.add_argument("--no-shims", action="store_true", help="Do not inject stripped BCL attribute shims")
     ap.add_argument("--two-pass", action="store_true", help="If syntax/parse errors stop Roslyn early, automatically re-run excluding those files to reveal binding/semantic errors")
     ap.add_argument("--update-map", action="store_true", help="Attach Roslyn error stats to recovery-map.json")
@@ -231,14 +305,14 @@ def main() -> int:
     args = ap.parse_args()
 
     out_dir = Path(args.out_dir)
-    cs_dir = out_dir / "src" / args.assembly
+    cs_dir = Path(args.src_dir) if args.src_dir else (out_dir / "src" / args.assembly)
     asm_dir = out_dir / "assemblies"
     if not cs_dir.is_dir():
         raise SystemExit(f"missing source dir: {cs_dir}")
-    if not asm_dir.is_dir():
+    if not args.unity_project and not asm_dir.is_dir():
         raise SystemExit(f"missing assemblies dir: {asm_dir}")
 
-    proj_dir = out_dir / "compile-check"
+    proj_dir = out_dir / ("compile-check-unity" if args.unity_project else "compile-check")
     dotnet = find_dotnet(args.dotnet)
 
     env = os.environ.copy()
@@ -250,6 +324,11 @@ def main() -> int:
             env["DOTNET_CLI_HOME"] = str(local_home)
 
     def run_pass(exclude_files: list[str], tag: str) -> tuple[int, str, Path]:
+        if args.unity_project:
+            return run_unity_csc(
+                proj_dir, Path(args.unity_project), cs_dir, args.assembly,
+                dotnet, args.timeout, exclude_files=exclude_files, tag=tag,
+            )
         csproj = generate_csproj(
             proj_dir, cs_dir, asm_dir, args.assembly, args.lang_version,
             inject_shims=not args.no_shims, exclude_files=exclude_files,
@@ -378,8 +457,8 @@ def main() -> int:
         "pass2_semantic": pass2_info,
     }
 
-    json_path = out_dir / "compile-check-report.json"
-    md_path = out_dir / "COMPILE-CHECK.md"
+    json_path = out_dir / ("compile-check-unity-report.json" if args.unity_project else "compile-check-report.json")
+    md_path = out_dir / ("COMPILE-CHECK-UNITY.md" if args.unity_project else "COMPILE-CHECK.md")
     json_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     write_markdown(md_path, report)
 
