@@ -1160,6 +1160,24 @@ public sealed partial class HirBuilder
             }
             return;
         }
+        // "xchg" / "swp" on a reference field: what Interlocked.Exchange<T> does with it, as for the runtime's
+        // own helper and inline compare-exchange above.
+        if (!NoInlineCompareExchange && info.Intrinsic == "atomic_exchange" && call.In.Length == 2 && call.Type == VT.I64 &&
+            LocationOf(call.In[0], null) is { Type: { } exchangeHeld } exchangeLocation && IsReference(exchangeHeld) &&
+            _m.FindType("System.Threading.Interlocked")?.Methods.FirstOrDefault(m =>
+                m.Name == "Exchange" && m.GenericParameters.Length == 1 && m.Parameters.Length == 2) is { } interlockedExchange)
+        {
+            HExpr[] arguments = [new HAddressOf(exchangeLocation) { Type = _m.Sigs.ByRef(exchangeHeld) }, AtomicCheckedArgument(call.In[1], exchangeHeld)];
+            var exchange = new HCall { Method = interlockedExchange, MethodArguments = [exchangeHeld], Arguments = arguments, Type = exchangeHeld };
+            if (!IsUsed(call)) Emit(new HEval(exchange), call.Addr);
+            else
+            {
+                HVar t = Temp(exchangeHeld, call.Type);
+                Emit(new HAssign(new HLocal(t) { Type = exchangeHeld }, exchange), call.Addr);
+                _sem[call] = new SVal(new HLocal(t) { Type = exchangeHeld });
+            }
+            return;
+        }
         HExpr[] args = call.In.Select(Value).ToArray();
         var expr = new HOpaque(info.Intrinsic!, args) { Type = TypeForBits(call.Type) };
         if (info.Intrinsic == "memory_barrier") return; // volatile access marker
@@ -3142,16 +3160,20 @@ public sealed partial class HirBuilder
         // follows last. Detect this exact calling convention and read/type each argument/return slot.
         int paramCount = invoke.Parameters.Length;
         bool isVoidShared = abi.Return == ReturnKind.Void;
-        bool isFuncShared = !isVoidShared && abi.ReturnType is { IsValueType: true } && !Open(abi.ReturnType) &&
-            Nameable(abi.ReturnType) && _p.Layouts.SizeOf(abi.ReturnType) is { Known: true, Size: > 0 };
+        bool isFuncShared = !isVoidShared && abi.ReturnType is { } retSig && !Open(retSig) && Nameable(retSig) &&
+            (retSig.IsValueType
+                ? _p.Layouts.SizeOf(retSig) is { Known: true, Size: > 0 }
+                : IsReference(retSig));
         int methodArgPos = isVoidShared ? 1 + paramCount : 2 + paramCount;
         if (_m.Image.Arch == Rewind.Binary.CpuArch.Arm64 && _ptr == 8 &&
             (isVoidShared || isFuncShared) && invoke.DeclaringType.GenericParameters.Length > 0 &&
             classArgs.Length == invoke.DeclaringType.GenericParameters.Length &&
             paramCount is >= 0 and <= 5 &&
+            !invoke.Parameters.Any(p => p.Type is ByRefSig) &&
             IsDelegateFieldRead(IntAt(call, 0), del, "method_code") &&
             IsDelegateFieldRead(IntAt(call, methodArgPos), del, "method"))
         {
+            int FrameSlotBytes(TypeSig t) => t.IsValueType ? Math.Max(1, _p.Layouts.SizeOf(t).Size) : _ptr;
             TypeSig[] methodArgs = [];
             TypeSig[] paramTypes = invoke.Parameters
                 .Select(p => _m.Sigs.Substitute(p.Type, classArgs, methodArgs)).ToArray();
@@ -3177,10 +3199,15 @@ public sealed partial class HirBuilder
             int retBufSize = 0;
             if (isFuncShared)
             {
-                if (retBufNode == null || !IsFrameAddress(retBufNode, out _) ||
-                    _p.Layouts.SizeOf(abi.ReturnType!) is not { Known: true, Size: > 0 } rbLay)
+                if (retBufNode == null || !IsFrameAddress(retBufNode, out _))
                     sharedOk = false;
-                else retBufSize = rbLay.Size;
+                else if (abi.ReturnType!.IsValueType)
+                {
+                    if (_p.Layouts.SizeOf(abi.ReturnType!) is not { Known: true, Size: > 0 } rbLay)
+                        sharedOk = false;
+                    else retBufSize = rbLay.Size;
+                }
+                else retBufSize = _ptr;
             }
             if (sharedOk && hasValueParam)
             {
@@ -3203,8 +3230,8 @@ public sealed partial class HirBuilder
                     {
                         if (IsFrameAddress(argNode, out int frameOff) && !Open(pt) && Nameable(pt) &&
                             !_frameTypes.ContainsKey(frameOff) && !FrameConflicts.Contains(frameOff) &&
-                            !_frameTypes.Any(p => p.Key < (long)frameOff + paramSizes[i] && frameOff < (long)p.Key + Math.Max(1, _p.Layouts.SizeOf(p.Value).Size)) &&
-                            !RefinedFrameTypes.Any(p => p.Key != frameOff && p.Key < (long)frameOff + paramSizes[i] && frameOff < (long)p.Key + Math.Max(1, _p.Layouts.SizeOf(p.Value).Size)))
+                            !_frameTypes.Any(p => p.Key < (long)frameOff + paramSizes[i] && frameOff < (long)p.Key + FrameSlotBytes(p.Value)) &&
+                            !RefinedFrameTypes.Any(p => p.Key != frameOff && p.Key < (long)frameOff + paramSizes[i] && frameOff < (long)p.Key + FrameSlotBytes(p.Value)))
                         {
                             RefinedFrameTypes[frameOff] = pt;
                             FrameTypesRefined = true;
@@ -3221,8 +3248,8 @@ public sealed partial class HirBuilder
                     sharedAbi.Params.Add(new AbiParam(ParamRole.ReturnBuffer, -1, rt, PassKind.Indirect, 1 + paramCount, false, retBufSize));
                     if (IsFrameAddress(retBufNode!, out int retOff) &&
                         !_frameTypes.ContainsKey(retOff) && !FrameConflicts.Contains(retOff) &&
-                        !_frameTypes.Any(p => p.Key < (long)retOff + retBufSize && retOff < (long)p.Key + Math.Max(1, _p.Layouts.SizeOf(p.Value).Size)) &&
-                        !RefinedFrameTypes.Any(p => p.Key != retOff && p.Key < (long)retOff + retBufSize && retOff < (long)p.Key + Math.Max(1, _p.Layouts.SizeOf(p.Value).Size)))
+                        !_frameTypes.Any(p => p.Key < (long)retOff + retBufSize && retOff < (long)p.Key + FrameSlotBytes(p.Value)) &&
+                        !RefinedFrameTypes.Any(p => p.Key != retOff && p.Key < (long)retOff + retBufSize && retOff < (long)p.Key + FrameSlotBytes(p.Value)))
                     {
                         RefinedFrameTypes[retOff] = rt;
                         FrameTypesRefined = true;

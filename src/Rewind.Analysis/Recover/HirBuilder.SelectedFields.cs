@@ -124,4 +124,51 @@ public sealed partial class HirBuilder
             offset, load.Type.Bytes(), _p.Layouts.Of);
         return selected == null ? null : new PChosenValue(selected);
     }
+
+    private static readonly bool NoSelectedLiteralLoads =
+        Environment.GetEnvironmentVariable("REWIND_NO_SELECTED_LITERAL_LOADS") != null;
+
+    // A native conditional select can pick between a managed string storage address (field/local/element)
+    // and a read-only StringLiteral metadata usage slot before dereferencing the chosen address with a single
+    // load. Evaluating the select as a typed pointer mixes ByRef<string> with an integer slot address; instead,
+    // turn the dereferenced choice into a managed HSelect of the two string values (only the taken arm executes).
+    private Place? SelectedLiteralAddressLoad(Node load)
+    {
+        if (NoSelectedLiteralLoads || _ptr != 8 || load.Op != Op.Load || load.Type != VT.I64 ||
+            load.In.Length != 1 || load.Dead || load.Block is not { } block) return null;
+        Node select = load.In[0];
+        if (select.Dead || select.Op != Op.Select || select.Type != VT.I64 || select.In.Length != 3 ||
+            _materialize.Contains(select) || !ReferenceEquals(select.Block, block) ||
+            select.In[0].Type != VT.I1 ||
+            !_uses.TryGetValue(select, out List<Node>? users) ||
+            !users.All(u => u.Dead || ReferenceEquals(u, load))) return null;
+        int start = block.Nodes.IndexOf(select), end = block.Nodes.IndexOf(load);
+        if (start < 0 || end <= start) return null;
+        for (int i = start + 1; i < end; i++)
+            if (!block.Nodes[i].Dead && block.Nodes[i].IsEffect) return null;
+
+        HExpr? ResolveArm(Node arm, out bool isLiteral)
+        {
+            isLiteral = false;
+            Node cur = arm;
+            while (cur.Op is Op.ZExt or Op.SExt && cur.In.Length == 1) cur = cur.In[0];
+            if (cur.IsConst && cur.UImm != 0 &&
+                _m.ResolveUsageSlot(cur.UImm) is { Kind: UsageKind.StringLiteral } usage)
+            {
+                isLiteral = true;
+                return new HConst(usage.String ?? "", _string);
+            }
+            if (ResolveMemoryPlace(arm, _ptr, load) is PLocation { Location: { } loc, Type: { } locType } &&
+                (locType.Key == _string.Key || locType is PrimitiveSig { Element: Il2CppTypeEnum.Object }))
+                return loc;
+            return null;
+        }
+
+        if (ResolveArm(select.In[1], out bool firstLit) is not { Type: { } firstType } first ||
+            ResolveArm(select.In[2], out bool secondLit) is not { Type: { } secondType } second ||
+            (!firstLit && !secondLit)) return null;
+        TypeSig resultType = firstType.Key == secondType.Key ? firstType
+            : firstType is PrimitiveSig { Element: Il2CppTypeEnum.Object } ? firstType : secondType;
+        return new PChosenValue(new HSelect(Condition(select.In[0]), first, second) { Type = resultType });
+    }
 }

@@ -2838,7 +2838,7 @@ public sealed partial class HirBuilder
         if (CompositeOwnerCopyLoad(n) is { } composite) return composite;
         if (CrossingBitFragments(n) is { } fragments) return fragments;
         if (CrossingFrameWordRead(n) is { } crossingWord) return crossingWord;
-        Place place = UnmanagedMemoryPart(n, SelectedObjectFieldLoad(n) ?? ResolveMemoryPlace(n.In[0], n.Type.Bytes(), n));
+        Place place = UnmanagedMemoryPart(n, SelectedObjectFieldLoad(n) ?? SelectedLiteralAddressLoad(n) ?? ResolveMemoryPlace(n.In[0], n.Type.Bytes(), n));
         if (PartialScalarFieldRead(n, place) is { } partialField) return partialField;
         if (place is PUnknown && SelectedNumericWordLoad(n) is { } selectedWord) return selectedWord;
         switch (place)
