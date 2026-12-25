@@ -743,6 +743,11 @@ public sealed partial class HirBuilder
         return new HLocal(output) { Type = result };
     }
 
+    private HExpr? TailVoidReturnValue() =>
+        _abi.Return == ReturnKind.Buffer && _returnBuffer != null
+            ? new HLocal(_returnBuffer) { Type = _returnBuffer.Type }
+            : null;
+
     private void FinishCall(Node call, HExpr expr, ReturnKind kind, TypeSig returnType, bool tail)
     {
         expr.Type ??= returnType;
@@ -752,7 +757,7 @@ public sealed partial class HirBuilder
             if (kind == ReturnKind.Void || _abi.Return == ReturnKind.Void)
             {
                 Emit(new HEval(expr), call.Addr);
-                Emit(new HReturn(null), call.Addr);
+                Emit(new HReturn(TailVoidReturnValue()), call.Addr);
             }
             else
             {
@@ -2440,7 +2445,7 @@ public sealed partial class HirBuilder
                     }));
                 }
                 Emit(made, call.Addr);
-                if (tail) Emit(new HReturn(null), call.Addr);
+                if (tail) Emit(new HReturn(TailVoidReturnValue()), call.Addr);
                 return;
             }
         }
@@ -3598,7 +3603,7 @@ public sealed partial class HirBuilder
                 if (destination == null) break;
                 Emit(new HAssign(destination, new HTypeExpr(HTypeOp.UnboxAny, targetType, Value(a0)) { Type = targetType }), call.Addr);
                 if (result != null) _sem[result] = Eval(a2);
-                if (tail) Emit(new HReturn(null), call.Addr);
+                if (tail) Emit(new HReturn(TailVoidReturnValue()), call.Addr);
                 return;
             }
             case HelperKind.RectangularArrayGetAt:
@@ -3646,7 +3651,7 @@ public sealed partial class HirBuilder
                 else if (a2 != null) value = Value(a2);
                 else break;
                 Emit(new HAssign(element, Coerce(value, elementType)), call.Addr);
-                if (tail) Emit(new HReturn(null), call.Addr);
+                if (tail) Emit(new HReturn(TailVoidReturnValue()), call.Addr);
                 return;
             }
             case HelperKind.UnboxChecked:
@@ -3784,7 +3789,7 @@ public sealed partial class HirBuilder
                 HExpr? location = LocationOf(a0, null);
                 if (location?.Type == null) break;
                 Emit(new HAssign(location, new HTypeExpr(HTypeOp.Default, location.Type, null) { Type = location.Type }), call.Addr);
-                if (tail) Emit(new HReturn(null), call.Addr);
+                if (tail) Emit(new HReturn(TailVoidReturnValue()), call.Addr);
                 return;
             }
             case HelperKind.FakeBoxInit:
@@ -3839,7 +3844,7 @@ public sealed partial class HirBuilder
                 if (a0 == null || a1 == null || InstanceField(a0, a1) is not { } field ||
                     !(TryEmitRuntimeFieldBufferWrite(call, helper, field) || TryEmitRuntimeFieldIntValue(call, helper, field) ||
                       TryEmitRuntimeFieldAggregateValue(call, helper, field))) break;
-                if (tail) Emit(new HReturn(null), call.Addr);
+                if (tail) Emit(new HReturn(TailVoidReturnValue()), call.Addr);
                 return;
             }
             case HelperKind.RaiseProfileException:

@@ -43,7 +43,9 @@ public static partial class Decompiler
         ("RWSRC015", SourcePattern(@"__rewind_native_padding_[0-9A-Za-z_]+\s*=\s*(?:\([^)]+\)\s*)?__Rewind\.Opaque<[^>]+>\s*\(\s*""__undefined\(\)""\s*\)"),
             "Uninitialized struct padding written via __undefined(); throws NotSupportedException at runtime (safe to zero with --unity-compat)."),
         ("RWSRC016", SourcePattern(@"\b(?:__originalinvoker|__arrayaddress|__objklass|__interfaceentry|__native_0x[0-9A-Fa-f]+)\s*\("),
-            "Unrecovered native/runtime helper marker; likely throws NotSupportedException if hit in Play Mode.")
+            "Unrecovered native/runtime helper marker; likely throws NotSupportedException if hit in Play Mode."),
+        ("RWSRC017", SourcePattern(@"\bnew\s+[A-Za-z_][\w.<>:]*\([^;]*\);\s*return\s+default\s*;"),
+            "Constructed value followed immediately by `return default;`; likely a dropped indirect struct-return buffer on a tail-call.")
     ];
 
     private static Regex SourcePattern(string pattern) =>
