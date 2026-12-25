@@ -346,15 +346,35 @@ public sealed partial class HirBuilder
                 _p.Layouts.SizeOf(field.Type) is not { Known: true } size || size.Size != field.Size) return;
             end = field.Offset + field.Size;
         }
-        // Only a complete, unchanged two-register STP copy proves a new struct lifetime here.
-        // Partial stores or normalized bit reconstructions need a separate proof and stay unchanged.
+        // Match either a single STP x0, x1 (same Addr) OR two same-block STR stores to [start] and [start+8]
+        // with no intervening store, load, or call overlapping [start, start+16).
         foreach (Node first in lowUsers)
         {
             if (first.Dead || first.Op != Op.Store || !ReferenceEquals(first.In[1], low) || first.Block == null ||
                 first.Addr == 0 || !IsFrameAddress(first.In[0], out int start)) continue;
-            bool pair = highUsers.Any(second => !second.Dead && second.Op == Op.Store &&
-                ReferenceEquals(second.In[1], high) && ReferenceEquals(second.Block, first.Block) &&
-                second.Addr == first.Addr && IsFrameAddress(second.In[0], out int at) && at == start + 8);
+            bool pair = highUsers.Any(second =>
+            {
+                if (second.Dead || second.Op != Op.Store ||
+                    !ReferenceEquals(second.In[1], high) || !ReferenceEquals(second.Block, first.Block) ||
+                    !IsFrameAddress(second.In[0], out int at) || at != start + 8)
+                    return false;
+                if (second.Addr == first.Addr) return true;
+                int i1 = first.Block.Nodes.IndexOf(first);
+                int i2 = first.Block.Nodes.IndexOf(second);
+                if (i1 < 0 || i2 < 0) return false;
+                int lo = Math.Min(i1, i2), hi = Math.Max(i1, i2);
+                if (hi - lo > 6) return false;
+                for (int m = lo + 1; m < hi; m++)
+                {
+                    Node mid = first.Block.Nodes[m];
+                    if (mid.Dead) continue;
+                    if (mid.Op is Op.Call or Op.TailCall) return false;
+                    if (mid.Op is Op.Store or Op.Load && IsFrameAddress(mid.In[0], out int mo) &&
+                        mo < start + 16 && mo + Math.Max(1, mid.Type.Bytes()) > start)
+                        return false;
+                }
+                return true;
+            });
             if (!pair) continue;
             if (tracing) Console.Error.WriteLine($"[return-storage] {type.ShortName} complete at {start} from 0x{first.Addr:X}");
             bool covered = false;

@@ -261,13 +261,40 @@ public static partial class Decompiler
             var reportRows = new Dictionary<int, string>();
             var methodStates = new Dictionary<int, (string Status, int Problems, string? Why, ulong[] UnknownTargets)>();
             int slowMethodMs = int.TryParse(Environment.GetEnvironmentVariable("REWIND_SLOW_METHOD_MS"), out int sm) ? sm : 0;
+            int methodTimeoutMs = int.TryParse(Environment.GetEnvironmentVariable("REWIND_METHOD_TIMEOUT_MS"), out int mt) ? mt : 0;
+            object forkGate = new();
+            var timedRunners = methodTimeoutMs > 0
+                ? new System.Collections.Concurrent.ConcurrentDictionary<MethodPipeline, TimedMethodRunner>()
+                : null;
+            try
+            {
             RecoveryThreads.Run(program, work.Count, options.Threads,
                 (pipeline, i) =>
                 {
                     Stopwatch? sw = slowMethodMs > 0 ? Stopwatch.StartNew() : null;
                     try
                     {
-                        HMethod recovered = work[i].Shared is { } open ? pipeline.Recover(open) : pipeline.Recover(work[i].Method);
+                        HMethod recovered;
+                        if (timedRunners != null)
+                        {
+                            var runner = timedRunners.GetOrAdd(pipeline, _ => new TimedMethodRunner(() =>
+                            {
+                                lock (forkGate) return new MethodPipeline(program.Fork());
+                            }));
+                            var outcome = runner.Run(work[i].Shared, work[i].Method, methodTimeoutMs);
+                            if (outcome.TimedOut)
+                            {
+                                options.Log($"timeout: work={i}; limitMs={methodTimeoutMs}; method={work[i].Method.FullName}; addr=0x{(work[i].Shared?.Address ?? work[i].Method.Address):X}");
+                                return (Recovered: (HMethod?)null, Failure: (Exception?)new TimeoutException($"Method recovery exceeded {methodTimeoutMs} ms"),
+                                    NativeCache: i % 256 == 0 ? pipeline.NativeProofCacheStatistics : null);
+                            }
+                            if (outcome.Error != null) throw outcome.Error;
+                            recovered = outcome.Result!;
+                        }
+                        else
+                        {
+                            recovered = work[i].Shared is { } open ? pipeline.Recover(open) : pipeline.Recover(work[i].Method);
+                        }
                         if (sw != null && sw.ElapsedMilliseconds >= slowMethodMs)
                             options.Log($"slow: work={i}; ms={sw.ElapsedMilliseconds}; method={work[i].Method.FullName}; addr=0x{(work[i].Shared?.Address ?? work[i].Method.Address):X}");
                         return (Recovered: recovered, Failure: (Exception?)null,
@@ -353,6 +380,14 @@ public static partial class Decompiler
                         evidence.Record(method, method.Address, "failed", recovered.Recovered, $"{e.GetType().Name}: {e.Message}");
                     }
                 });
+            }
+            finally
+            {
+                if (timedRunners != null)
+                {
+                    foreach (var r in timedRunners.Values) r.Dispose();
+                }
+            }
             // Deterministic global fixed-point retry: re-run any method whose Pass 1 body still called
             // an unidentified native target that another thread/method subsequently proved unconditionally.
             // Keeps parallel recovery 100% order-independent with near-zero cost.
@@ -563,6 +598,42 @@ public static partial class Decompiler
         return result;
     }
 
+    private static string? ApplyUnityCompatIlFolding(string assemblyPath, string assemblyDirectory, Action<string> log, out string? tempDir, out int folded, out int apiBefore, out int apiAfter)
+    {
+        tempDir = null;
+        folded = 0;
+        apiBefore = 0;
+        apiAfter = 0;
+        try
+        {
+            var resolver = new Mono.Cecil.DefaultAssemblyResolver();
+            resolver.AddSearchDirectory(assemblyDirectory);
+            using var asm = Mono.Cecil.AssemblyDefinition.ReadAssembly(assemblyPath, new Mono.Cecil.ReaderParameters { AssemblyResolver = resolver });
+            foreach (var type in asm.MainModule.GetTypes())
+            {
+                foreach (var method in type.Methods)
+                {
+                    if (!method.HasBody) continue;
+                    apiBefore += PublicApiContracts.FindViolations(method.Body).Sum(v => v.Count);
+                    folded += UniTaskIlFolding.Run(method.Body);
+                    apiAfter += PublicApiContracts.FindViolations(method.Body).Sum(v => v.Count);
+                }
+            }
+            if (folded == 0) return null;
+            tempDir = Path.Combine(Path.GetTempPath(), "rewind-uc-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            string outDll = Path.Combine(tempDir, Path.GetFileName(assemblyPath));
+            asm.Write(outDll);
+            return outDll;
+        }
+        catch (Exception e)
+        {
+            log($"warning: unity-compat IL folding skipped: {e.GetType().Name}: {e.Message}");
+            if (tempDir != null) { try { Directory.Delete(tempDir, true); } catch { } tempDir = null; }
+            return null;
+        }
+    }
+
     /// <summary>Export an already recovered assembly without rerunning native analysis.</summary>
     public static DecompileResult ExportSource(string assemblyPath, string targetDirectory, DecompileOptions options)
     {
@@ -618,6 +689,22 @@ public static partial class Decompiler
         assemblyPath = sourceImage.AssemblyPath;
         if (sourceImage.Calls != 0)
             log($"source precision: {sourceImage.Calls} explicit rounding boundaries, {sourceImage.Negations} typed negations in temporary {Path.GetFileName(assemblyPath)}");
+        string? unityCompatTempDir = null;
+        if (options.UnityCompat)
+        {
+            string? patched = ApplyUnityCompatIlFolding(assemblyPath, assemblyDirectory, log, out unityCompatTempDir, out int utFolded, out int apiBefore, out int apiAfter);
+            if (patched != null)
+            {
+                assemblyPath = patched;
+                log($"unity-compat IL: folded {utFolded} UniTask sequence(s); PublicApiContracts private-field refs {apiBefore} -> {apiAfter}");
+            }
+            else if (apiBefore > 0)
+            {
+                log($"unity-compat IL: folded 0 UniTask sequence(s); PublicApiContracts private-field refs {apiBefore}");
+            }
+        }
+        try
+        {
         List<(string File, FullTypeName Name)> types = [];
         // Whether the assembly has the markers' class with "Unset<T>" in it (see RefLocals).
         bool hasMarkers = false;
@@ -819,6 +906,14 @@ public static partial class Decompiler
             result.SourceTypesWithDiagnostics += sourceTypes;
             result.SourceDiagnostics += sourceDiagnostics.Count;
         }
+        }
+        finally
+        {
+            if (unityCompatTempDir != null)
+            {
+                try { Directory.Delete(unityCompatTempDir, recursive: true); } catch { }
+            }
+        }
     }
 
     private static readonly bool NoClosureCheck = Environment.GetEnvironmentVariable("REWIND_NO_CLOSURE_CHECK") != null;
@@ -898,5 +993,91 @@ public static partial class Decompiler
             sb.AppendLine("// " + e.Message.Split('\n')[0]);
         }
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// Runs method recovery on a dedicated 64 MiB-stack worker thread so opt-in per-method
+    /// timeouts (<c>REWIND_METHOD_TIMEOUT_MS</c>) never corrupt a shared <see cref="MethodPipeline"/>
+    /// or hit the thread-pool's small default stack.
+    /// </summary>
+    private sealed class TimedMethodRunner : IDisposable
+    {
+        private const int WorkerStackBytes = 64 << 20;
+        private readonly Func<MethodPipeline> _createPipeline;
+        private Thread? _thread;
+        private AutoResetEvent? _request;
+        private ManualResetEventSlim? _done;
+        private volatile bool _stop;
+        private MethodInst? _shared;
+        private MethodDef? _method;
+        private HMethod? _result;
+        private Exception? _error;
+
+        public TimedMethodRunner(Func<MethodPipeline> createPipeline) => _createPipeline = createPipeline;
+
+        private void EnsureStarted()
+        {
+            if (_thread != null) return;
+            _stop = false;
+            var req = new AutoResetEvent(false);
+            var done = new ManualResetEventSlim(false);
+            _request = req;
+            _done = done;
+            var t = new Thread(() =>
+            {
+                MethodPipeline pipeline = _createPipeline();
+                while (true)
+                {
+                    req.WaitOne();
+                    if (_stop) return;
+                    try
+                    {
+                        _result = _shared is { } open ? pipeline.Recover(open) : pipeline.Recover(_method!);
+                        _error = null;
+                    }
+                    catch (Exception e) when (e is not OutOfMemoryException and not StackOverflowException)
+                    {
+                        _result = null;
+                        _error = e;
+                    }
+                    finally
+                    {
+                        done.Set();
+                    }
+                }
+            }, WorkerStackBytes)
+            { IsBackground = true, Name = "recover-timed" };
+            _thread = t;
+            t.Start();
+        }
+
+        public (bool TimedOut, HMethod? Result, Exception? Error) Run(MethodInst? shared, MethodDef method, int timeoutMs)
+        {
+            EnsureStarted();
+            _shared = shared;
+            _method = method;
+            _result = null;
+            _error = null;
+            _done!.Reset();
+            _request!.Set();
+            if (!_done.Wait(timeoutMs))
+            {
+                // Abandon the stuck thread and its forked pipeline so no future method shares mutable state with it.
+                _stop = true;
+                _thread = null;
+                _request = null;
+                _done = null;
+                return (true, null, null);
+            }
+            return (false, _result, _error);
+        }
+
+        public void Dispose()
+        {
+            _stop = true;
+            try { _request?.Set(); } catch { }
+            try { _thread?.Join(200); } catch { }
+            _thread = null;
+        }
     }
 }

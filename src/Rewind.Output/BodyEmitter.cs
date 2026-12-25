@@ -79,6 +79,9 @@ public sealed partial class BodyEmitter
                 h.Notes.Add($"canonical virtual delegate construction restored at {delegates} identical receiver load(s)");
             if (ReadOnlyFieldReadIlFolding.Run(body) is int readonlyReads && readonlyReads > 0)
                 h.Notes.Add($"restored {readonlyReads} readonly struct field value read(s)");
+            if (Environment.GetEnvironmentVariable("REWIND_UNITASK_IL_FOLDING") == "1" &&
+                UniTaskIlFolding.Run(body) is int uniTaskFolded && uniTaskFolded > 0)
+                h.Notes.Add($"folded {uniTaskFolded} UniTask awaiter/status sequence(s) to public API");
             body.OptimizeMacros();
             target.Body = body;
             return null;

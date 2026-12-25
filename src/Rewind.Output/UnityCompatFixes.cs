@@ -69,6 +69,8 @@ internal static class UnityCompatFixes
         int awaiter = RewriteUniTaskAwaiterPatterns(tree);
         int dec = RewriteDecimalCopies(tree);
         int easing = RewriteEasingCopies(tree);
+        int seqCopy = RewriteSequenceCopies(tree);
+        int prof = RewriteProfilerMarkers(tree);
         int rayHit = RewriteRaycastHitZeros(tree);
         int quatEuler = RewriteQuaternionEulerRad(tree);
         int refVec = RewriteReadonlyVectorCoordRefs(tree);
@@ -81,7 +83,7 @@ internal static class UnityCompatFixes
         int lambdaAttr = RewriteLambdaAttributes(tree);
         int emptyEnum = RewriteEmptyEnumerables(tree);
         int disamb = DisambiguateUnityTypes(tree);
-        return ctor + member + clear + rva + builder + awaiter + dec + easing + rayHit + quatEuler + refVec + roStruct + inAsPtr + hoist + nestedPriv + catchObj + throwObj + lambdaAttr + emptyEnum + disamb;
+        return ctor + member + clear + rva + builder + awaiter + dec + easing + seqCopy + prof + rayHit + quatEuler + refVec + roStruct + inAsPtr + hoist + nestedPriv + catchObj + throwObj + lambdaAttr + emptyEnum + disamb;
     }
 
     private static bool IsSystemType(IType? type, string fullName) =>
@@ -333,6 +335,30 @@ internal static class UnityCompatFixes
                         stmts = block.Statements.ToList();
                         continue;
                     }
+                }
+            }
+            // Standalone inlined List<T>.Clear() without an adjacent `_version++` (e.g. StarterKitOfferPresentation.cs):
+            //   if (RuntimeHelpers.IsReferenceOrContainsReferences<T>()) { ... list._size = 0; ... Array.Clear(list._items, 0, c); } else { list._size = 0; }
+            stmts = block.Statements.ToList();
+            for (int i = 0; i < stmts.Count; i++)
+            {
+                if (stmts[i] is not IfElseStatement ifStmt ||
+                    !ifStmt.Condition.DescendantsAndSelf.OfType<MemberReferenceExpression>()
+                        .Any(m => m.MemberName == "IsReferenceOrContainsReferences"))
+                    continue;
+                var sizeWrite = ifStmt.FalseStatement?.DescendantsAndSelf.OfType<AssignmentExpression>().FirstOrDefault(ae =>
+                    ae.Operator == AssignmentOperatorType.Assign &&
+                    ae.Left is MemberReferenceExpression { MemberName: "_size" } &&
+                    ae.Right is PrimitiveExpression { Value: 0 });
+                if (sizeWrite?.Left is not MemberReferenceExpression { Target: var listTarget }) continue;
+                string name = listTarget.ToString();
+                if (HasSizeZeroAssignment(ifStmt.TrueStatement, name) &&
+                    HasArrayClearOnItems(ifStmt.TrueStatement, name))
+                {
+                    stmts[i].ReplaceWith(new ExpressionStatement(
+                        new InvocationExpression(
+                            new MemberReferenceExpression(listTarget.Clone(), "Clear"))));
+                    count++;
                 }
             }
         }
@@ -942,7 +968,301 @@ internal static class UnityCompatFixes
             }
         }
 
+        // 2f. Awaiter copy-and-rewrap (WorldsPage.cs):
+        //     IUniTaskSource s = aw1.task.source; [__u__N = default;] aw2 = new UniTask(s, aw1.task.token).GetAwaiter();
+        //     -> [__u__N = default;] aw2 = aw1;
+        foreach (BlockStatement block in tree.Descendants.OfType<BlockStatement>().ToList())
+        {
+            var stmts = block.Statements.ToList();
+            for (int i = 0; i + 1 < stmts.Count; i++)
+            {
+                if (stmts[i] is not VariableDeclarationStatement { Variables.Count: 1 } srcDecl ||
+                    srcDecl.Variables.First().Initializer is not MemberReferenceExpression
+                    {
+                        MemberName: "source",
+                        Target: MemberReferenceExpression { MemberName: "task", Target: IdentifierExpression aw1 }
+                    })
+                    continue;
+                string sName = srcDecl.Variables.First().Name;
+                int rewrapIdx = i + 1;
+                if (rewrapIdx < stmts.Count &&
+                    stmts[rewrapIdx] is ExpressionStatement { Expression: AssignmentExpression { Right: DefaultValueExpression } clr } &&
+                    clr.Left.ToString() != aw1.Identifier)
+                {
+                    rewrapIdx++;
+                }
+                if (rewrapIdx >= stmts.Count) continue;
+                if (stmts[rewrapIdx] is not ExpressionStatement { Expression: AssignmentExpression rwAe } ||
+                    rwAe.Right is not InvocationExpression
+                    {
+                        Target: MemberReferenceExpression
+                        {
+                            MemberName: "GetAwaiter",
+                            Target: ObjectCreateExpression { Arguments: var cArgs } oce,
+                        },
+                        Arguments.Count: 0,
+                    } || cArgs.Count != 2 || !oce.Type.ToString().EndsWith("UniTask", StringComparison.Ordinal))
+                    continue;
+                var ca = cArgs.ToList();
+                if (ca[0] is not IdentifierExpression cSrc || cSrc.Identifier != sName) continue;
+                if (ca[1] is not MemberReferenceExpression
+                    {
+                        MemberName: "token",
+                        Target: MemberReferenceExpression { MemberName: "task", Target: IdentifierExpression aw1b }
+                    } || aw1b.Identifier != aw1.Identifier)
+                    continue;
+                // Only drop `s` if it isn't referenced later in the block.
+                bool sUsedLater = false;
+                for (int k = rewrapIdx + 1; k < stmts.Count; k++)
+                    if (stmts[k].DescendantsAndSelf.OfType<IdentifierExpression>().Any(id => id.Identifier == sName))
+                    { sUsedLater = true; break; }
+                rwAe.Right = new IdentifierExpression(aw1.Identifier);
+                if (!sUsedLater) stmts[i].Remove();
+                count++;
+                stmts = block.Statements.ToList();
+                i = Math.Max(-1, i - 1);
+            }
+        }
+
+        // 2g. Redundant awaiter.task write + GetAwaiter (BallShooter.cs):
+        //     aw.task = expr; aw2 = aw; aw = aw2.task.GetAwaiter();
+        //     -> aw = expr.GetAwaiter(); aw2 = aw;
+        foreach (BlockStatement block in tree.Descendants.OfType<BlockStatement>().ToList())
+        {
+            var stmts = block.Statements.ToList();
+            for (int i = 0; i + 2 < stmts.Count; i++)
+            {
+                if (stmts[i] is not ExpressionStatement
+                    {
+                        Expression: AssignmentExpression
+                        {
+                            Operator: AssignmentOperatorType.Assign,
+                            Left: MemberReferenceExpression { MemberName: "task", Target: IdentifierExpression aw },
+                            Right: var taskExpr,
+                        }
+                    })
+                    continue;
+                if (stmts[i + 1] is not VariableDeclarationStatement { Variables.Count: 1 } vCopy ||
+                    vCopy.Variables.First().Initializer is not IdentifierExpression initAw ||
+                    initAw.Identifier != aw.Identifier)
+                    continue;
+                string copyName = vCopy.Variables.First().Name;
+                if (stmts[i + 2] is not ExpressionStatement
+                    {
+                        Expression: AssignmentExpression
+                        {
+                            Operator: AssignmentOperatorType.Assign,
+                            Left: IdentifierExpression awLhs,
+                            Right: InvocationExpression
+                            {
+                                Target: MemberReferenceExpression
+                                {
+                                    MemberName: "GetAwaiter",
+                                    Target: MemberReferenceExpression { MemberName: "task", Target: IdentifierExpression copyRef }
+                                },
+                                Arguments.Count: 0,
+                            }
+                        }
+                    } || awLhs.Identifier != aw.Identifier || copyRef.Identifier != copyName)
+                    continue;
+                // Only rewrite when `taskExpr` resolves to UniTask or UniTask<T>.
+                IType? tType = taskExpr.GetResolveResult()?.Type;
+                if (tType == null || (!IsSystemType(tType, "Cysharp.Threading.Tasks.UniTask") && !IsGenericSystemType(tType, "Cysharp.Threading.Tasks.UniTask")))
+                    continue;
+                stmts[i].ReplaceWith(new ExpressionStatement(new AssignmentExpression(
+                    new IdentifierExpression(aw.Identifier),
+                    new InvocationExpression(new MemberReferenceExpression(taskExpr.Clone(), "GetAwaiter")))));
+                count++;
+            }
+        }
+
+        // 2h. Direct UniTask source/token unpack into Awaiter (WorldUnlockCinematic.cs / WinStreakPopupSequence.cs):
+        //     s = [cast]u.source; tok = (ushort)u.token; [s2 = s;] [tok2 = tok;]
+        //     (a) aw = new UniTask(s2, (short)tok2).GetAwaiter(); -> aw = u.GetAwaiter();
+        //     (b) aw.task.source = (IUniTaskSource)s2; [tok2 = tok;] aw.task.token = (short)tok2; -> aw = u.GetAwaiter();
+        foreach (BlockStatement block in tree.Descendants.OfType<BlockStatement>().ToList())
+        {
+            var stmts = block.Statements.ToList();
+            for (int i = 0; i + 2 < stmts.Count; i++)
+            {
+                if (!TryMatchAssignToMember(stmts[i], "source", out string sVar, out Expression? srcTarget, out _) ||
+                    !IsSystemType(srcTarget?.GetResolveResult()?.Type, "Cysharp.Threading.Tasks.UniTask"))
+                    continue;
+                string uName = srcTarget!.ToString();
+                if (!TryMatchAssignToMember(stmts[i + 1], "token", out string tVar, out Expression? tokTarget, out _) ||
+                    tokTarget?.ToString() != uName)
+                    continue;
+                var sAliases = new HashSet<string>(StringComparer.Ordinal) { sVar };
+                var tAliases = new HashSet<string>(StringComparer.Ordinal) { tVar };
+                int k = i + 2;
+                int srcWriteIdx = -1, tokWriteIdx = -1;
+                string? awName = null;
+                while (k < stmts.Count && k <= i + 7)
+                {
+                    if (TryMatchSimpleLocalAlias(stmts[k], out string dstA, out string srcA))
+                    {
+                        if (sAliases.Contains(srcA)) { sAliases.Add(dstA); k++; continue; }
+                        if (tAliases.Contains(srcA)) { tAliases.Add(dstA); k++; continue; }
+                    }
+                    // Case (a): aw = new UniTask(sAlias, (short)tAlias).GetAwaiter();
+                    if (stmts[k] is ExpressionStatement { Expression: AssignmentExpression rwAe } &&
+                        rwAe.Right is InvocationExpression
+                        {
+                            Target: MemberReferenceExpression
+                            {
+                                MemberName: "GetAwaiter",
+                                Target: ObjectCreateExpression { Arguments: var cArgs } oce,
+                            },
+                            Arguments.Count: 0,
+                        } && cArgs.Count == 2 && oce.Type.ToString().EndsWith("UniTask", StringComparison.Ordinal))
+                    {
+                        var ca = cArgs.ToList();
+                        if (sAliases.Contains(UnwrapCast(ca[0]).ToString()) &&
+                            tAliases.Contains(UnwrapCast(ca[1]).ToString()))
+                        {
+                            rwAe.Right = new InvocationExpression(new MemberReferenceExpression(srcTarget.Clone(), "GetAwaiter"));
+                            count++;
+                            break;
+                        }
+                    }
+                    // Case (b): aw.task.source = sAlias; ... aw.task.token = tAlias;
+                    if (stmts[k] is ExpressionStatement { Expression: AssignmentExpression wa } &&
+                        wa.Left is MemberReferenceExpression { MemberName: var wf, Target: MemberReferenceExpression { MemberName: "task", Target: IdentifierExpression wAw } })
+                    {
+                        if (wf == "source" && sAliases.Contains(UnwrapCast(wa.Right).ToString()))
+                        { awName = wAw.Identifier; srcWriteIdx = k; k++; continue; }
+                        if (wf == "token" && tAliases.Contains(UnwrapCast(wa.Right).ToString()) && (awName == null || awName == wAw.Identifier))
+                        { awName = wAw.Identifier; tokWriteIdx = k; k++; continue; }
+                    }
+                    break;
+                }
+                if (awName != null && srcWriteIdx >= 0 && tokWriteIdx >= 0)
+                {
+                    stmts[tokWriteIdx].ReplaceWith(new ExpressionStatement(new AssignmentExpression(
+                        new IdentifierExpression(awName),
+                        new InvocationExpression(new MemberReferenceExpression(srcTarget.Clone(), "GetAwaiter")))));
+                    stmts[srcWriteIdx].Remove();
+                    count++;
+                }
+            }
+        }
+
+        // 2i. Inlined UniTask.Awaiter.IsCompleted AST fallback (ViewTransitionPlayer.cs):
+        //     IUniTaskSource s = aw.task.source; byte b;
+        //     if (s != null) { UniTaskStatus st = s.GetStatus(aw.task.token); b = (st != Pending) ? 1 : 0; }
+        //     else { b = 1; }
+        //     -> byte b = aw.IsCompleted ? (byte)1 : (byte)0;
+        foreach (BlockStatement block in tree.Descendants.OfType<BlockStatement>().ToList())
+        {
+            var stmts = block.Statements.ToList();
+            for (int i = 0; i + 1 < stmts.Count; i++)
+            {
+                if (stmts[i] is not VariableDeclarationStatement { Variables.Count: 1 } srcDecl ||
+                    srcDecl.Variables.First().Initializer is not MemberReferenceExpression
+                    {
+                        MemberName: "source",
+                        Target: MemberReferenceExpression { MemberName: "task", Target: IdentifierExpression awId }
+                    })
+                    continue;
+                string sName = srcDecl.Variables.First().Name;
+                int ifIdx = i + 1;
+                string? bName = null;
+                if (ifIdx < stmts.Count &&
+                    stmts[ifIdx] is VariableDeclarationStatement { Variables.Count: 1 } bDecl &&
+                    bDecl.Variables.First().Initializer == null)
+                {
+                    bName = bDecl.Variables.First().Name;
+                    ifIdx++;
+                }
+                if (ifIdx >= stmts.Count || stmts[ifIdx] is not IfElseStatement ifStmt) continue;
+                if (ifStmt.Condition is not BinaryOperatorExpression
+                    {
+                        Operator: BinaryOperatorType.InEquality,
+                        Left: IdentifierExpression cId,
+                        Right: NullReferenceExpression,
+                    } || cId.Identifier != sName)
+                    continue;
+                string tbStr = ifStmt.TrueStatement?.ToString() ?? "";
+                string fbStr = ifStmt.FalseStatement?.ToString() ?? "";
+                if (!tbStr.Contains($"{sName}.GetStatus", StringComparison.Ordinal) ||
+                    !tbStr.Contains($"{awId.Identifier}.task.token", StringComparison.Ordinal) ||
+                    !tbStr.Contains("Pending", StringComparison.Ordinal) ||
+                    !fbStr.Contains("= 1;", StringComparison.Ordinal))
+                    continue;
+                // Extract assigned byte local name if not declared right above.
+                var fbAssign = ifStmt.FalseStatement?.DescendantsAndSelf.OfType<AssignmentExpression>().FirstOrDefault();
+                string? targetB = bName ?? fbAssign?.Left.ToString();
+                if (targetB == null) continue;
+                var isComp = new MemberReferenceExpression(new IdentifierExpression(awId.Identifier), "IsCompleted");
+                var condExpr = new ConditionalExpression(
+                    isComp,
+                    new CastExpression(new PrimitiveType("byte"), new PrimitiveExpression(1)),
+                    new CastExpression(new PrimitiveType("byte"), new PrimitiveExpression(0)));
+                stmts[ifIdx].ReplaceWith(new ExpressionStatement(
+                    new AssignmentExpression(new IdentifierExpression(targetB), condExpr)));
+                stmts[i].Remove();
+                count++;
+                stmts = block.Statements.ToList();
+                i = Math.Max(-1, i - 1);
+            }
+        }
+
         return count;
+    }
+
+    private static Expression UnwrapCast(Expression e)
+    {
+        while (e is CastExpression ce) e = ce.Expression;
+        while (e is ParenthesizedExpression pe) e = pe.Expression;
+        return e;
+    }
+
+    private static bool TryMatchAssignToMember(Statement stmt, string memberName, out string varName, out Expression? target, out Expression? rhs)
+    {
+        varName = ""; target = null; rhs = null;
+        Expression? init = null;
+        if (stmt is VariableDeclarationStatement { Variables.Count: 1 } vds)
+        {
+            varName = vds.Variables.First().Name;
+            init = vds.Variables.First().Initializer;
+        }
+        else if (stmt is ExpressionStatement { Expression: AssignmentExpression { Operator: AssignmentOperatorType.Assign, Left: IdentifierExpression lid } ae })
+        {
+            varName = lid.Identifier;
+            init = ae.Right;
+        }
+        if (init == null) return false;
+        Expression inner = UnwrapCast(init);
+        if (inner is MemberReferenceExpression mre && mre.MemberName == memberName)
+        {
+            target = mre.Target;
+            rhs = init;
+            return true;
+        }
+        return false;
+    }
+
+    private static bool TryMatchSimpleLocalAlias(Statement stmt, out string dst, out string src)
+    {
+        dst = ""; src = "";
+        Expression? init = null;
+        if (stmt is VariableDeclarationStatement { Variables.Count: 1 } vds)
+        {
+            dst = vds.Variables.First().Name;
+            init = vds.Variables.First().Initializer;
+        }
+        else if (stmt is ExpressionStatement { Expression: AssignmentExpression { Operator: AssignmentOperatorType.Assign, Left: IdentifierExpression lid } ae })
+        {
+            dst = lid.Identifier;
+            init = ae.Right;
+        }
+        if (init == null) return false;
+        if (UnwrapCast(init) is IdentifierExpression srcId)
+        {
+            src = srcId.Identifier;
+            return true;
+        }
+        return false;
     }
 
     private static AstType? FindDeclaredType(BlockStatement block, string name)
@@ -998,6 +1318,204 @@ internal static class UnityCompatFixes
     /// Folds PrimeTween's inlined 5-field <c>Easing</c> struct copy back into <c>dst = src;</c>
     /// (PrimeTween's fields are internal, so field-by-field copies fail with <c>CS0122</c>).
     /// </summary>
+    private static bool TryReadEasingField(Statement stmt, HashSet<string> easingFields, out string field, out string varName, out Expression? target)
+    {
+        field = ""; varName = ""; target = null;
+        Expression? init = null;
+        if (stmt is VariableDeclarationStatement { Variables.Count: 1 } vds)
+        {
+            varName = vds.Variables.First().Name;
+            init = vds.Variables.First().Initializer;
+        }
+        else if (stmt is ExpressionStatement { Expression: AssignmentExpression { Operator: AssignmentOperatorType.Assign, Left: IdentifierExpression lid } ae })
+        {
+            varName = lid.Identifier;
+            init = ae.Right;
+        }
+        if (init is MemberReferenceExpression mre && easingFields.Contains(mre.MemberName))
+        {
+            field = mre.MemberName;
+            target = mre.Target;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Restores <c>ProfilerMarker pm = new ProfilerMarker("Name");</c> from IL2CPP-inlined
+    /// <c>ProfilerUnsafeUtility.CreateMarker(...); pm.m_Ptr = ptr;</c> (<c>CS0122</c>).
+    /// </summary>
+    private static int RewriteProfilerMarkers(AstNode tree)
+    {
+        int count = 0;
+        foreach (BlockStatement block in tree.Descendants.OfType<BlockStatement>().ToList())
+        {
+            var stmts = block.Statements.ToList();
+            for (int i = 0; i + 2 < stmts.Count; i++)
+            {
+                // Also match the 2-line form where `pm` was declared earlier:
+                //   IntPtr ptr = ProfilerUnsafeUtility.CreateMarker("Name", ...);
+                //   pm.m_Ptr = ptr;
+                if (stmts[i] is VariableDeclarationStatement { Variables.Count: 1 } pDecl2 &&
+                    pDecl2.Variables.First().Initializer is InvocationExpression
+                    {
+                        Target: MemberReferenceExpression { MemberName: "CreateMarker" } cm2,
+                        Arguments: var cmArgs2,
+                    } && cmArgs2.Count >= 1 && cm2.Target.ToString().EndsWith("ProfilerUnsafeUtility", StringComparison.Ordinal) &&
+                    stmts[i + 1] is ExpressionStatement
+                    {
+                        Expression: AssignmentExpression
+                        {
+                            Operator: AssignmentOperatorType.Assign,
+                            Left: MemberReferenceExpression { MemberName: "m_Ptr", Target: var pmTgt2 },
+                            Right: IdentifierExpression ptrRef2,
+                        }
+                    } && ptrRef2.Identifier == pDecl2.Variables.First().Name &&
+                    IsSystemType(pmTgt2.GetResolveResult()?.Type, "Unity.Profiling.ProfilerMarker"))
+                {
+                    var pmTypeNode = new MemberType
+                    {
+                        Target = new MemberType
+                        {
+                            Target = new SimpleType("global"),
+                            IsDoubleColon = true,
+                            MemberName = "Unity",
+                        },
+                        MemberName = "Profiling",
+                    };
+                    var markerType = new MemberType { Target = pmTypeNode, MemberName = "ProfilerMarker" };
+                    stmts[i + 1].ReplaceWith(new ExpressionStatement(new AssignmentExpression(
+                        pmTgt2.Clone(),
+                        new ObjectCreateExpression(markerType, cmArgs2.First().Clone()))));
+                    stmts[i].Remove();
+                    count++;
+                    stmts = block.Statements.ToList();
+                    i = Math.Max(-1, i - 1);
+                    continue;
+                }
+                if (stmts[i] is not VariableDeclarationStatement { Variables.Count: 1 } pmDecl ||
+                    pmDecl.Variables.First().Initializer is not DefaultValueExpression ||
+                    !IsSystemType(pmDecl.Type.GetResolveResult()?.Type, "Unity.Profiling.ProfilerMarker"))
+                    continue;
+                string pmName = pmDecl.Variables.First().Name;
+                if (stmts[i + 1] is not VariableDeclarationStatement { Variables.Count: 1 } ptrDecl ||
+                    ptrDecl.Variables.First().Initializer is not InvocationExpression
+                    {
+                        Target: MemberReferenceExpression { MemberName: "CreateMarker" } cm,
+                        Arguments: var cmArgs,
+                    } || cmArgs.Count < 1 || !cm.Target.ToString().EndsWith("ProfilerUnsafeUtility", StringComparison.Ordinal))
+                    continue;
+                string ptrName = ptrDecl.Variables.First().Name;
+                if (stmts[i + 2] is not ExpressionStatement
+                    {
+                        Expression: AssignmentExpression
+                        {
+                            Operator: AssignmentOperatorType.Assign,
+                            Left: MemberReferenceExpression { MemberName: "m_Ptr", Target: IdentifierExpression pmRef },
+                            Right: IdentifierExpression ptrRef,
+                        }
+                    } || pmRef.Identifier != pmName || ptrRef.Identifier != ptrName)
+                    continue;
+                pmDecl.Variables.First().Initializer = new ObjectCreateExpression(
+                    pmDecl.Type.Clone(),
+                    cmArgs.First().Clone());
+                stmts[i + 1].Remove();
+                stmts[i + 2].Remove();
+                count++;
+                stmts = block.Statements.ToList();
+                i = Math.Max(-1, i - 1);
+            }
+        }
+        return count;
+    }
+
+    /// <summary>
+    /// Folds PrimeTween <c>Sequence</c> internal <c>root</c> copies:
+    /// <c>id = seq.id; tween = seq.root.tween; ... dst.root.id = id; dst.root.tween = tween;</c> -&gt; <c>dst = seq;</c>.
+    /// </summary>
+    private static int RewriteSequenceCopies(AstNode tree)
+    {
+        int count = 0;
+        foreach (BlockStatement block in tree.Descendants.OfType<BlockStatement>().ToList())
+        {
+            var stmts = block.Statements.ToList();
+            for (int i = 0; i + 1 < stmts.Count; i++)
+            {
+                // Direct 2-line form (either order):
+                //   dst.root.tween = seq.root.tween; dst.root.id = seq.id; -> dst = seq;
+                if (stmts[i] is ExpressionStatement { Expression: AssignmentExpression da0 } &&
+                    stmts[i + 1] is ExpressionStatement { Expression: AssignmentExpression da1 } &&
+                    TryMatchDirectSeqFieldAssign(da0, out Expression? d0, out Expression? s0, out string f0) &&
+                    TryMatchDirectSeqFieldAssign(da1, out Expression? d1, out Expression? s1, out string f1) &&
+                    f0 != f1 && d0!.ToString() == d1!.ToString() && s0!.ToString() == s1!.ToString() &&
+                    IsSystemType(d0.GetResolveResult()?.Type, "PrimeTween.Sequence") &&
+                    IsSystemType(s0.GetResolveResult()?.Type, "PrimeTween.Sequence"))
+                {
+                    stmts[i].ReplaceWith(new ExpressionStatement(new AssignmentExpression(d0.Clone(), s0.Clone())));
+                    stmts[i + 1].Remove();
+                    count++;
+                    stmts = block.Statements.ToList();
+                    i = Math.Max(-1, i - 1);
+                    continue;
+                }
+                if (i + 3 >= stmts.Count) continue;
+                if (!TryMatchAssignToMember(stmts[i], "id", out string idVar, out Expression? seqTarget, out _) ||
+                    !IsSystemType(seqTarget?.GetResolveResult()?.Type, "PrimeTween.Sequence"))
+                    continue;
+                if (!TryMatchAssignToMember(stmts[i + 1], "tween", out string twVar, out Expression? twTarget, out _) ||
+                    twTarget is not MemberReferenceExpression { MemberName: "root", Target: var twRoot } ||
+                    twRoot.ToString() != seqTarget!.ToString())
+                    continue;
+                // Find matching `dst.root.id = idVar; dst.root.tween = twVar;` in next 12 statements.
+                for (int k = i + 2; k + 1 < stmts.Count && k <= i + 12; k++)
+                {
+                    if (stmts[k] is ExpressionStatement
+                        {
+                            Expression: AssignmentExpression
+                            {
+                                Left: MemberReferenceExpression { MemberName: "id", Target: MemberReferenceExpression { MemberName: "root", Target: var dstT } },
+                                Right: IdentifierExpression idRhs,
+                            }
+                        } && idRhs.Identifier == idVar &&
+                        stmts[k + 1] is ExpressionStatement
+                        {
+                            Expression: AssignmentExpression
+                            {
+                                Left: MemberReferenceExpression { MemberName: "tween", Target: MemberReferenceExpression { MemberName: "root", Target: var dstT2 } },
+                                Right: IdentifierExpression twRhs,
+                            }
+                        } && twRhs.Identifier == twVar &&
+                        dstT.ToString() == dstT2.ToString() &&
+                        IsSystemType(dstT.GetResolveResult()?.Type, "PrimeTween.Sequence"))
+                    {
+                        stmts[k].ReplaceWith(new ExpressionStatement(new AssignmentExpression(dstT.Clone(), seqTarget.Clone())));
+                        stmts[k + 1].Remove();
+                        count++;
+                        break;
+                    }
+                }
+            }
+        }
+        return count;
+    }
+
+    private static bool TryMatchDirectSeqFieldAssign(AssignmentExpression ae, out Expression? dst, out Expression? src, out string field)
+    {
+        dst = null; src = null; field = "";
+        if (ae.Operator != AssignmentOperatorType.Assign) return false;
+        if (ae.Left is MemberReferenceExpression { MemberName: "tween", Target: MemberReferenceExpression { MemberName: "root", Target: var dt } } &&
+            ae.Right is MemberReferenceExpression { MemberName: "tween", Target: MemberReferenceExpression { MemberName: "root", Target: var st } })
+        {
+            dst = dt; src = st; field = "tween"; return true;
+        }
+        if (ae.Left is MemberReferenceExpression { MemberName: "id", Target: MemberReferenceExpression { MemberName: "root", Target: var dt2 } } &&
+            ae.Right is MemberReferenceExpression { MemberName: "id", Target: var st2 })
+        {
+            dst = dt2; src = st2; field = "id"; return true;
+        }
+        return false;
+    }
+
     private static int RewriteEasingCopies(AstNode tree)
     {
         int count = 0;
@@ -1010,23 +1528,31 @@ internal static class UnityCompatFixes
             var stmts = block.Statements.ToList();
             for (int i = 0; i < stmts.Count; i++)
             {
-                if (stmts[i] is not VariableDeclarationStatement { Variables.Count: 1 } v0 ||
-                    v0.Variables.First().Initializer is not MemberReferenceExpression { MemberName: var mf0 } src0 ||
-                    !easingFields.Contains(mf0) ||
-                    !IsSystemType(src0.Target.GetResolveResult()?.Type, "PrimeTween.Easing"))
+                if (!TryReadEasingField(stmts[i], easingFields, out string mf0, out string v0Name, out Expression? src0Target) ||
+                    !IsSystemType(src0Target?.GetResolveResult()?.Type, "PrimeTween.Easing"))
                     continue;
-                string srcName = src0.Target.ToString();
-                // Collect consecutive reads of `srcName.<easingField>` into locals (expect 5).
+                string srcName = src0Target!.ToString();
+                // Collect reads of `srcName.<easingField>` (allowing up to 4 intervening pack statements such as `num46 = ...; num47 = ...;`).
                 int endReads = i;
+                int skipped = 0;
                 var readFields = new Dictionary<string, string>(StringComparer.Ordinal);
-                while (endReads < stmts.Count && endReads < i + 5 &&
-                       stmts[endReads] is VariableDeclarationStatement { Variables.Count: 1 } vr &&
-                       vr.Variables.First().Initializer is MemberReferenceExpression { MemberName: var mf } sr &&
-                       easingFields.Contains(mf) &&
-                       sr.Target.ToString() == srcName)
+                while (endReads < stmts.Count && readFields.Count < 5 && endReads < i + 10)
                 {
-                    readFields[mf] = vr.Variables.First().Name;
-                    endReads++;
+                    if (TryReadEasingField(stmts[endReads], easingFields, out string mf, out string vrName, out Expression? srTarget) &&
+                        srTarget!.ToString() == srcName)
+                    {
+                        readFields[mf] = vrName;
+                        endReads++;
+                        continue;
+                    }
+                    if (skipped < 4 && (stmts[endReads] is VariableDeclarationStatement ||
+                        stmts[endReads] is ExpressionStatement { Expression: AssignmentExpression { Left: IdentifierExpression } }))
+                    {
+                        skipped++;
+                        endReads++;
+                        continue;
+                    }
+                    break;
                 }
                 if (readFields.Count != 5) continue;
 
@@ -1077,8 +1603,9 @@ internal static class UnityCompatFixes
                 }
                 if (writtenFields.Count != 5) continue;
                 // Safety proof: verify that the 5 writes actually flow from our 5 read-locals (directly or via intervening pack locals).
+                // Start at `i` (not `endReads`) so intervening pack assignments like `num32 = ...; num33 = ...;` between reads are tracked!
                 var taintedLocals = new HashSet<string>(readFields.Values, StringComparer.Ordinal);
-                for (int k = endReads; k < writeIdx + 10 && k < stmts.Count; k++)
+                for (int k = i; k < writeIdx + 10 && k < stmts.Count; k++)
                 {
                     if (stmts[k] is VariableDeclarationStatement { Variables.Count: 1 } tv &&
                         tv.Variables.First().Initializer is { } tvInit &&
@@ -1095,7 +1622,7 @@ internal static class UnityCompatFixes
 
                 // Replace the last write with `dst = src;` and remove the earlier 4 writes.
                 int lastWrite = writeIndices[^1];
-                stmts[lastWrite].ReplaceWith(new ExpressionStatement(new AssignmentExpression(dstTarget.Clone(), src0.Target.Clone())));
+                stmts[lastWrite].ReplaceWith(new ExpressionStatement(new AssignmentExpression(dstTarget.Clone(), src0Target.Clone())));
                 for (int w = 0; w + 1 < writeIndices.Count; w++)
                     stmts[writeIndices[w]].Remove();
                 // Remove the 5 read-locals and any transitive dead pack-copy locals between endReads and lastWrite
@@ -1108,11 +1635,12 @@ internal static class UnityCompatFixes
                 do
                 {
                     added = false;
-                    for (int k = endReads; k < lastWrite; k++)
+                    for (int k = i; k < lastWrite; k++)
                     {
                         if (writeIndexSet.Contains(k)) continue;
                         Statement sk = stmts[k];
                         if (candidatePackStmts.Any(p => p.Stmt == sk)) continue;
+                        if (TryReadEasingField(sk, easingFields, out _, out _, out Expression? chkTgt) && chkTgt?.ToString() == srcName) continue;
                         string? defName = null;
                         Expression? rhs = null;
                         if (sk is VariableDeclarationStatement { Variables.Count: 1 } pvd && pvd.Variables.First().Initializer is { } pInit)
