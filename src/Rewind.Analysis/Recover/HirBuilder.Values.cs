@@ -1837,6 +1837,38 @@ public sealed partial class HirBuilder
         return IsStructType(type) && size > 0 ? new PChunk(owner, type, offset, size, why) : new PUnknown(why);
     }
 
+    /// <summary>
+    /// Splits a wide coalesced access (e.g. ARM64 LLVM-merged strh/stur d0/str q0) that spans multiple adjacent
+    /// static fields of <paramref name="type"/> into exact per-field <see cref="PPair"/> / <see cref="PParts"/>.
+    /// Fails closed (returns null) if any scalar field would be cut mid-field or if fields overlap.
+    /// </summary>
+    private Place? StaticPartsPlace(TypeSig type, IReadOnlyList<FieldSlot> statics, int offset, int size)
+    {
+        if (size <= 0 || offset < 0) return null;
+        var leaves = new List<Part>();
+        foreach (FieldSlot slot in statics)
+        {
+            if (slot.Size <= 0) continue;
+            int start = Math.Max(offset, slot.Offset), end = Math.Min(offset + size, slot.Offset + slot.Size);
+            if (start >= end) continue;
+            var field = new HField { Object = null, Field = slot.Field, DeclaringType = type, Type = slot.Type };
+            bool whole = start == slot.Offset && end == slot.Offset + slot.Size;
+            if (IsStructType(slot.Type))
+            {
+                if (!Leaves(field, slot.Type, start - slot.Offset, end - start, start - offset, leaves)) return null;
+            }
+            else if (whole) leaves.Add(new Part(slot.Offset - offset, slot.Size, field));
+            else return null;
+        }
+        if (leaves.Count <= 1) return null;
+        leaves.Sort((x, y) => x.Offset.CompareTo(y.Offset));
+        for (int i = 1; i < leaves.Count; i++)
+            if (leaves[i].Offset < leaves[i - 1].Offset + leaves[i - 1].Size) return null;
+        if (leaves.Count == 2 && size == 8 && leaves[0] is { Offset: 0, Size: 4 } && leaves[1] is { Offset: 4, Size: 4 })
+            return new PPair(leaves[0].Value, leaves[1].Value);
+        return new PParts(leaves, size);
+    }
+
     private static readonly bool NoScaledIndexes = Environment.GetEnvironmentVariable("REWIND_NO_SCALED_INDEXES") != null;
     private static readonly bool NoNarrowScalars = Environment.GetEnvironmentVariable("REWIND_NO_NARROW_SCALARS") != null;
 
@@ -2308,16 +2340,24 @@ public sealed partial class HirBuilder
             case SStatics st:
             {
                 if (a.Index != null) return new PUnknown("indexed static access");
-                foreach (FieldSlot kept in _p.Layouts.Statics(st.Type))
+                var statics = _p.Layouts.Statics(st.Type);
+                foreach (FieldSlot kept in statics)
                 {
                     TypeSig ft = kept.Type;
                     int fs = kept.Size;
                     if (a.Offset < kept.Offset || a.Offset >= kept.Offset + Math.Max(1, fs)) continue;
                     var field = new HField { Object = null, Field = kept.Field, DeclaringType = st.Type, Type = ft };
-                    if (a.Offset == kept.Offset && (size < 0 || size == fs || !(ft.Definition is { IsValueType: true, IsEnum: false } && ft is not PrimitiveSig)))
+                    bool isStruct = ft.Definition is { IsValueType: true, IsEnum: false } && ft is not PrimitiveSig;
+                    if (a.Offset == kept.Offset && size > 0 && size > fs &&
+                        StaticPartsPlace(st.Type, statics, (int)a.Offset, size) is { } wideStatic)
+                        return wideStatic;
+                    if (a.Offset == kept.Offset && (size < 0 || size == fs || !isStruct))
                         return new PLocation(field, ft);
                     return FieldPlace(field, ft, (int)(a.Offset - kept.Offset), size);
                 }
+                if (size > 0 && a.Offset >= 0 && a.Offset <= int.MaxValue &&
+                    StaticPartsPlace(st.Type, statics, (int)a.Offset, size) is { } paddedStatic)
+                    return paddedStatic;
                 return new PUnknown($"no static field at offset 0x{a.Offset:X} of {st.Type.DisplayName}");
             }
             case SUnboxed u:

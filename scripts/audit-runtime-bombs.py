@@ -34,6 +34,9 @@ PATTERNS = {
     "new_ret_default": re.compile(r"\bnew\s+[A-Za-z_][\w.<>:]*\([^;]*\);\s*return\s+default\s*;"),
     "cxx_throw": re.compile(r"__cxx_throw\("),
     "arrayaddress": re.compile(r"__arrayaddress\("),
+    "broken_async_finally": re.compile(r"if\s*\(\s*0\s*>\s*__Rewind\.Opaque<int>\("),
+    "dropped_finally": re.compile(r"/\*\s*handled by finally\s*\*/"),
+    "throw_null_stub": re.compile(r"^\s*throw\s+null\s*;\s*$", re.M),
     "rewind_ref": re.compile(r"__Rewind\.Reference<"),
 }
 
@@ -119,6 +122,18 @@ def main():
         sys.exit(2)
 
     report = scan_scripts(root, args.top)
+    # Also audit Addressables Unity.Localization StringTable address mismatches if Assets/AddressableAssetsData exists
+    assets_root = root.parent
+    loc_mismatches = []
+    groups_dir = assets_root / "AddressableAssetsData" / "AssetGroups"
+    if groups_dir.is_dir():
+        st_pat = re.compile(r"m_Address:\s*(Assets/[^\n]*?(?:Strings|StringTable)[^\n]*\.asset)")
+        for grp in sorted(groups_dir.glob("*.asset")):
+            gtxt = grp.read_text(encoding="utf-8", errors="ignore")
+            for m in st_pat.finditer(gtxt):
+                loc_mismatches.append((grp.name, m.group(1).strip()))
+    report["localization_address_mismatches"] = loc_mismatches
+
     if args.json:
         pathlib.Path(args.json).write_text(json.dumps(report, indent=2), encoding="utf-8")
 
@@ -131,6 +146,11 @@ def main():
         print("  (none)")
     for name, total, stubs in report["suspected_unrecovered_assemblies"]:
         print(f"  {name:42s}  files={total:4d}  stub_like={stubs:4d}")
+
+    if loc_mismatches:
+        print(f"\n=== ADDRESSABLES LOCALIZATION STRINGTABLE ADDRESS MISMATCHES ({len(loc_mismatches)}) ===")
+        for gname, addr in loc_mismatches[:20]:
+            print(f"  {gname}: '{addr}' (Unity.Localization expects '{{TableName}}_{{LocaleCode}}' or '{{TableName}} Shared Data')")
 
     print(f"\n=== TOP {args.top} FILES BY BOMB COUNT ===")
     for f, score in report["top_files"]:
