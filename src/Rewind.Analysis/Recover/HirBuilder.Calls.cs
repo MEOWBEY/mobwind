@@ -3328,6 +3328,18 @@ public sealed partial class HirBuilder
 
     // ---- runtime helpers ---------------------------------------------------------------------------------------
 
+    private bool HasFloatLeaf(TypeSig type, int depth = 0)
+    {
+        if (depth > 8) return true;
+        if (type is PrimitiveSig { Element: Il2CppTypeEnum.R4 or Il2CppTypeEnum.R8 }) return true;
+        if (!type.IsValueType || type is PrimitiveSig || type.Definition is { IsEnum: true }) return false;
+        var layout = _p.Layouts.Of(type);
+        if (!layout.Known || layout.Fields.Length == 0) return true;
+        foreach (var f in layout.Fields)
+            if (HasFloatLeaf(f.Type, depth + 1)) return true;
+        return false;
+    }
+
     private HExpr NewException(string typeName)
     {
         TypeDef? type = _m.FindType(typeName);
@@ -3621,12 +3633,20 @@ public sealed partial class HirBuilder
                 // which clang keeps as functions of their own: array[index].
                 if (a0 == null || a1 == null || Value(a0) is not { Type: SzArraySig arrayType } array) break;
                 TypeSig elementType = arrayType.ElementType;
-                // The native store omits a covariance check. Only an exact new object[] can
-                // accept every managed reference without introducing a new possible exception.
+                bool isFloat = elementType is PrimitiveSig { Element: Il2CppTypeEnum.R4 or Il2CppTypeEnum.R8 };
+                bool isDouble = elementType is PrimitiveSig { Element: Il2CppTypeEnum.R8 };
+                bool isSmallIntStruct = !isFloat && elementType.IsValueType && !elementType.ContainsGenericParameter &&
+                    elementType is not PrimitiveSig && elementType.Definition is not { IsEnum: true } &&
+                    _p.Layouts.SizeOf(elementType) is { Known: true, Size: > 0 and <= 8 } &&
+                    !HasFloatLeaf(elementType);
+                // The native store omits a covariance check. Only an exact new object[] (for references)
+                // or a sealed value-type array (invariant, never throws ArrayTypeMismatchException) can
+                // accept the store without introducing a new possible exception.
                 if (helper.ArrayAccessFreshObjectStore &&
-                    (elementType.Key != _object.Key ||
-                     !Arm64ArrayAccessShape.CanonicalIndex(a1) ||
-                     !Arm64ArrayAccessShape.FreshAllocation(a0, _p.Helpers.KindAt))) break;
+                    (!Arm64ArrayAccessShape.CanonicalIndex(a1) ||
+                     (IsReference(elementType)
+                        ? (elementType.Key != _object.Key || !Arm64ArrayAccessShape.FreshAllocation(a0, _p.Helpers.KindAt))
+                        : !isSmallIntStruct))) break;
                 HExpr index = IndexValue(a1, 0);
                 if (index is HConst { Value: long fixedIndex } && fixedIndex is >= 0 and <= int.MaxValue) index = new HConst((int)fixedIndex, _int);
                 var element = new HElement { Array = array, Index = index, Type = elementType };
@@ -3636,11 +3656,10 @@ public sealed partial class HirBuilder
                     if (tail) Emit(new HReturn(null), call.Addr);
                     return;
                 }
-                // A value in one register: a reference, a primitive, an enum.
-                bool isFloat = elementType is PrimitiveSig { Element: Il2CppTypeEnum.R4 or Il2CppTypeEnum.R8 };
-                bool isDouble = elementType is PrimitiveSig { Element: Il2CppTypeEnum.R8 };
+                // A value in one register: a reference, a primitive, an enum, or a non-HFA struct <= 8 bytes
+                // (e.g. CancellationToken, DateTime, TimeSpan, Color32, LayerMask).
                 if (!(IsReference(elementType) || elementType is PrimitiveSig { Element: not Il2CppTypeEnum.TypedByRef } or PointerSig ||
-                      elementType.Definition is { IsEnum: true })) break;
+                      elementType.Definition is { IsEnum: true } || isSmallIntStruct)) break;
                 if (helper.Kind == HelperKind.ArrayGetAt)
                 {
                     FinishCall(call, element, isDouble ? ReturnKind.Double : isFloat ? ReturnKind.Float : ReturnKind.Integer, elementType, tail);
@@ -3650,7 +3669,8 @@ public sealed partial class HirBuilder
                 if (isFloat) value = FloatAt(call, _fn.Regs.SharedPositions ? 2 : FloatArgPosition(0), isDouble);
                 else if (a2 != null) value = Value(a2);
                 else break;
-                Emit(new HAssign(element, Coerce(value, elementType)), call.Addr);
+                if (isSmallIntStruct && value.Type?.Key != elementType.Key) break;
+                Emit(new HAssign(element, isSmallIntStruct ? value : Coerce(value, elementType)), call.Addr);
                 if (tail) Emit(new HReturn(TailVoidReturnValue()), call.Addr);
                 return;
             }

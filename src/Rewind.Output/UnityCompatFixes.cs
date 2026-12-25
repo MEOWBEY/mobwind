@@ -86,8 +86,11 @@ internal static class UnityCompatFixes
         int padUndef = RewriteNativePaddingUndefinedWrites(tree);
         int catchRethrow = RewriteDirectCatchRethrows(tree);
         int cxxThrow = RewriteCxxThrowBlocks(tree);
+        int catchSetEx = RewriteCatchToBuilderSetException(tree);
+        int asyncFinally = RewriteAsyncFinallyStateChecks(tree);
+        int stackCheck = RewriteStackCheckFailBlocks(tree);
         int catchSpill = StripDeadCatchUndefinedSpills(tree);
-        return ctor + member + clear + rva + builder + awaiter + dec + easing + seqCopy + prof + rayHit + quatEuler + refVec + roStruct + inAsPtr + hoist + nestedPriv + catchObj + throwObj + lambdaAttr + emptyEnum + disamb + padUndef + catchRethrow + cxxThrow + catchSpill;
+        return ctor + member + clear + rva + builder + awaiter + dec + easing + seqCopy + prof + rayHit + quatEuler + refVec + roStruct + inAsPtr + hoist + nestedPriv + catchObj + throwObj + lambdaAttr + emptyEnum + disamb + padUndef + catchRethrow + cxxThrow + catchSetEx + asyncFinally + stackCheck + catchSpill;
     }
 
     private static bool IsSystemType(IType? type, string fullName) =>
@@ -2791,6 +2794,264 @@ internal static class UnityCompatFixes
                 (nextRet.Expression is null || string.IsNullOrWhiteSpace(nextRet.Expression.ToString())))
                 nextRet.Remove();
             stmt.ReplaceWith(new ThrowStatement());
+            count++;
+        }
+        return count;
+    }
+
+    /// <summary>
+    /// Rewrites paired async state-machine catch-to-SetException epilogues where IL2CPP spilled the
+    /// caught exception through an unresolved slot:
+    /// <code>
+    /// catch (Exception ex) { __Rewind.Opaque&lt;long&gt;("__undefined()"); __Rewind.Effect("__store8(__undefined(), tXX)"); goto IL_XXXX; }
+    /// ...
+    /// IL_XXXX: __Rewind.Opaque&lt;long&gt;("__undefined()"); long bits = __Rewind.Opaque&lt;long&gt;("__load8(__undefined())"); ... __t__builder.SetException(__Rewind.Reference&lt;Exception&gt;(bits));
+    /// </code>
+    /// into a real local <c>Exception __rewind_caught = null;</c> assigned in the catch and passed to <c>SetException</c>.
+    /// </summary>
+    private static int RewriteCatchToBuilderSetException(AstNode tree)
+    {
+        int count = 0;
+        foreach (MethodDeclaration md in tree.Descendants.OfType<MethodDeclaration>().ToList())
+        {
+            if (md.Body == null) continue;
+            // Find every labeled __undefined() + __load8(__undefined()) -> __t__builder.SetException(__Rewind.Reference<Exception>(bits)) epilogue.
+            var epilogues = new Dictionary<string, (Statement UndefStmt, VariableDeclarationStatement LoadStmt, InvocationExpression RefCall, string BitsName)>(StringComparer.Ordinal);
+            foreach (LabelStatement lbl in md.Body.Descendants.OfType<LabelStatement>())
+            {
+                if (lbl.NextSibling is not ExpressionStatement undefStmt || !IsUndefinedOpaqueStmt(undefStmt))
+                    continue;
+                if (undefStmt.NextSibling is not VariableDeclarationStatement loadStmt || loadStmt.Variables.Count != 1)
+                    continue;
+                var loadVar = loadStmt.Variables.First();
+                if (loadVar.Initializer is not InvocationExpression
+                    {
+                        Target: MemberReferenceExpression { MemberName: "Opaque" } ldTarget,
+                        Arguments.Count: 1
+                    } ldInv ||
+                    !(ldTarget.Target?.ToString()?.EndsWith("__Rewind", StringComparison.Ordinal) ?? false) ||
+                    ldInv.Arguments.First() is not PrimitiveExpression { Value: "__load8(__undefined())" })
+                    continue;
+
+                string bitsName = loadVar.Name;
+                InvocationExpression? refCall = null;
+                for (AstNode? cur = loadStmt.NextSibling; cur is Statement st; cur = cur.NextSibling)
+                {
+                    if (st is LabelStatement) break;
+                    if (st is ExpressionStatement
+                        {
+                            Expression: InvocationExpression
+                            {
+                                Target: MemberReferenceExpression { MemberName: "SetException" },
+                                Arguments.Count: 1
+                            } setExInv
+                        } &&
+                        setExInv.Arguments.First() is InvocationExpression
+                        {
+                            Target: MemberReferenceExpression { MemberName: "Reference" } rTarget,
+                            Arguments.Count: 1
+                        } rInv &&
+                        (rTarget.Target?.ToString()?.EndsWith("__Rewind", StringComparison.Ordinal) ?? false) &&
+                        rInv.Arguments.First() is IdentifierExpression id && id.Identifier == bitsName)
+                    {
+                        refCall = rInv;
+                        break;
+                    }
+                }
+                if (refCall != null)
+                    epilogues[lbl.Label] = (undefStmt, loadStmt, refCall, bitsName);
+            }
+            if (epilogues.Count == 0) continue;
+
+            // Find matching catch clauses that spill __undefined() + __store8(__undefined(), ...) and jump to one of those labels.
+            var matchedCatches = new List<(CatchClause Catch, ExpressionStatement UndefStmt, ExpressionStatement StoreStmt, string Label)>();
+            foreach (CatchClause cc in md.Body.Descendants.OfType<CatchClause>())
+            {
+                if (string.IsNullOrEmpty(cc.VariableName)) continue;
+                foreach (ExpressionStatement st in cc.Body.Statements.OfType<ExpressionStatement>())
+                {
+                    if (!IsUndefinedOpaqueStmt(st)) continue;
+                    if (st.NextSibling is not ExpressionStatement storeStmt || !IsStoreUndefinedEffectStmt(storeStmt)) continue;
+                    // Find the goto in this catch body (either immediately after or after a few local assignments)
+                    GotoStatement? gs = null;
+                    for (AstNode? cur = storeStmt.NextSibling; cur is Statement nextSt; cur = cur.NextSibling)
+                    {
+                        if (nextSt is GotoStatement foundGs) { gs = foundGs; break; }
+                    }
+                    if (gs is not { Label: { } gsLabel } || !epilogues.ContainsKey(gsLabel)) continue;
+                    matchedCatches.Add((cc, st, storeStmt, gsLabel));
+                    break;
+                }
+            }
+            if (matchedCatches.Count == 0) continue;
+
+            const string caughtVarName = "__rewind_caught";
+            var firstStmt = md.Body.Statements.FirstOrDefault();
+            if (firstStmt != null)
+            {
+                md.Body.Statements.InsertBefore(firstStmt, new VariableDeclarationStatement(
+                    BuildGlobalType("System", "Exception"),
+                    caughtVarName,
+                    new NullReferenceExpression()));
+            }
+
+            var patchedLabels = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (cc, undefStmt, storeStmt, label) in matchedCatches)
+            {
+                storeStmt.Remove();
+                undefStmt.ReplaceWith(new ExpressionStatement(new AssignmentExpression(
+                    new IdentifierExpression(caughtVarName),
+                    new IdentifierExpression(cc.VariableName!))));
+                patchedLabels.Add(label);
+                count++;
+            }
+            foreach (string label in patchedLabels)
+            {
+                var (undefStmt, loadStmt, refCall, _) = epilogues[label];
+                refCall.ReplaceWith(new IdentifierExpression(caughtVarName));
+                loadStmt.Remove();
+                undefStmt.Remove();
+                count += 2;
+            }
+        }
+        return count;
+    }
+
+    private static bool IsUndefinedOpaqueStmt(Statement stmt) =>
+        stmt is ExpressionStatement
+        {
+            Expression: InvocationExpression
+            {
+                Target: MemberReferenceExpression { MemberName: "Opaque" } opTarget,
+                Arguments.Count: 1
+            } opInv
+        } &&
+        (opTarget.Target?.ToString()?.EndsWith("__Rewind", StringComparison.Ordinal) ?? false) &&
+        opInv.Arguments.First() is PrimitiveExpression { Value: "__undefined()" };
+
+    private static bool IsStoreUndefinedEffectStmt(Statement stmt) =>
+        stmt is ExpressionStatement
+        {
+            Expression: InvocationExpression
+            {
+                Target: MemberReferenceExpression { MemberName: "Effect" } efTarget,
+                Arguments.Count: 1
+            } efInv
+        } &&
+        (efTarget.Target?.ToString()?.EndsWith("__Rewind", StringComparison.Ordinal) ?? false) &&
+        efInv.Arguments.First() is PrimitiveExpression { Value: string efArg } &&
+        efArg.StartsWith("__store8(__undefined(), ", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Inside an <c>IAsyncStateMachine.MoveNext()</c> struct containing <c>__1__state</c>, rewrites
+    /// unrecovered cleanup state-check guards <c>if (0 &gt; __Rewind.Opaque&lt;int&gt;("__load4(mNN)"))</c>
+    /// (or <c>&lt; 0</c>) whose body performs disposal/cleanup into <c>if (this.__1__state &lt; 0)</c>.
+    /// </summary>
+    private static int RewriteAsyncFinallyStateChecks(AstNode tree)
+    {
+        int count = 0;
+        foreach (TypeDeclaration td in tree.Descendants.OfType<TypeDeclaration>())
+        {
+            if (td.ClassType != ClassType.Struct) continue;
+            string? stateFieldName = td.Members.OfType<FieldDeclaration>()
+                .SelectMany(fd => fd.Variables)
+                .Select(v => v.Name)
+                .FirstOrDefault(n => n is "<>1__state" or "__1__state");
+            if (stateFieldName == null) continue;
+
+            foreach (MethodDeclaration md in td.Members.OfType<MethodDeclaration>())
+            {
+                if (md.Name != "MoveNext" || md.Body == null) continue;
+                foreach (BinaryOperatorExpression boe in md.Body.Descendants.OfType<BinaryOperatorExpression>().ToList())
+                {
+                    InvocationExpression? load4 = null;
+                    bool isLessZero = false;
+                    if (boe.Operator == BinaryOperatorType.GreaterThan &&
+                        boe.Left is PrimitiveExpression { Value: 0 } &&
+                        IsLoad4StackSlotOpaque(boe.Right, out load4))
+                    {
+                        isLessZero = true;
+                    }
+                    else if (boe.Operator == BinaryOperatorType.LessThan &&
+                        boe.Right is PrimitiveExpression { Value: 0 } &&
+                        IsLoad4StackSlotOpaque(boe.Left, out load4))
+                    {
+                        isLessZero = true;
+                    }
+                    if (!isLessZero || load4 == null) continue;
+                    if (boe.Parent is not IfElseStatement ifs || ifs.Condition != boe) continue;
+                    string bodyText = ifs.TrueStatement.ToString();
+                    if (!bodyText.Contains("Dispose", StringComparison.Ordinal) &&
+                        !bodyText.Contains("Release", StringComparison.Ordinal) &&
+                        !bodyText.Contains("isAlive", StringComparison.Ordinal) &&
+                        !bodyText.Contains("Stop(", StringComparison.Ordinal) &&
+                        !bodyText.Contains("Cancel(", StringComparison.Ordinal))
+                        continue;
+
+                    load4.ReplaceWith(new IdentifierExpression(stateFieldName));
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    private static bool IsLoad4StackSlotOpaque(Expression? expr, out InvocationExpression? inv)
+    {
+        inv = null;
+        if (expr is InvocationExpression
+            {
+                Target: MemberReferenceExpression { MemberName: "Opaque" } target,
+                Arguments.Count: 1
+            } call &&
+            (target.Target?.ToString()?.EndsWith("__Rewind", StringComparison.Ordinal) ?? false) &&
+            call.Arguments.First() is PrimitiveExpression { Value: string arg } &&
+            arg.StartsWith("__load4(m", StringComparison.Ordinal) && arg.EndsWith(")", StringComparison.Ordinal))
+        {
+            inv = call;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Rewrites Clang native stack-canary failure markers
+    /// (<c>__Rewind.Effect("__StackCheckFail()"); __Rewind.Effect("__noreturn()");</c>)
+    /// into <c>throw new global::System.InvalidOperationException("Stack check failed");</c>.
+    /// </summary>
+    private static int RewriteStackCheckFailBlocks(AstNode tree)
+    {
+        int count = 0;
+        foreach (ExpressionStatement stmt in tree.Descendants.OfType<ExpressionStatement>().ToList())
+        {
+            if (stmt.Expression is not InvocationExpression
+                {
+                    Target: MemberReferenceExpression { MemberName: "Effect" } target,
+                    Arguments.Count: 1
+                } inv ||
+                !(target.Target?.ToString()?.EndsWith("__Rewind", StringComparison.Ordinal) ?? false) ||
+                inv.Arguments.First() is not PrimitiveExpression { Value: "__StackCheckFail()" })
+                continue;
+
+            if (stmt.NextSibling is ExpressionStatement
+                {
+                    Expression: InvocationExpression
+                    {
+                        Target: MemberReferenceExpression { MemberName: "Effect" } nrTarget,
+                        Arguments.Count: 1
+                    } nrInv
+                } nrStmt &&
+                (nrTarget.Target?.ToString()?.EndsWith("__Rewind", StringComparison.Ordinal) ?? false) &&
+                nrInv.Arguments.First() is PrimitiveExpression { Value: "__noreturn()" })
+            {
+                nrStmt.Remove();
+            }
+            if (stmt.NextSibling is ReturnStatement nextRet)
+                nextRet.Remove();
+
+            stmt.ReplaceWith(new ThrowStatement(new ObjectCreateExpression(
+                BuildGlobalType("System", "InvalidOperationException"),
+                new PrimitiveExpression("Stack check failed"))));
             count++;
         }
         return count;

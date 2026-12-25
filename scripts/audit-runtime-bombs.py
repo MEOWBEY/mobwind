@@ -37,8 +37,13 @@ PATTERNS = {
     "broken_async_finally": re.compile(r"if\s*\(\s*0\s*>\s*__Rewind\.Opaque<int>\("),
     "dropped_finally": re.compile(r"/\*\s*handled by finally\s*\*/"),
     "throw_null_stub": re.compile(r"^\s*throw\s+null\s*;\s*$", re.M),
+    "stack_check_fail": re.compile(r"__StackCheckFail\("),
+    "array_set_at": re.compile(r"__ArraySetAt\("),
     "rewind_ref": re.compile(r"__Rewind\.Reference<"),
 }
+
+NONVOID_DELEGATE_DECL = re.compile(r"\b(?:Func<[^;{}]+?>|Predicate<[^;{}]+?>|Comparison<[^;{}]+?>|Converter<[^;{}]+?>)\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+RESERVED_UNITY_FOLDER_SUFFIXES = (".framework", ".bundle", ".plugin", ".kext")
 
 STUB_PAT = re.compile(r"\breturn\s+(?:default|0f?|false|null)\s*;\s*\}\s*$", re.M)
 EMPTY_SETTER_PAT = re.compile(r"public\s+new\s+string\s+text\s*\{\s*get\s*\{\s*return\s+null;\s*\}\s*set\s*\{\s*\}\s*\}", re.S)
@@ -55,6 +60,7 @@ def scan_scripts(scripts_root: pathlib.Path, top_n: int):
     by_asm = {}
     file_scores = collections.Counter()
     suspected_stubs = []
+    discarded_func_calls = []
 
     for entry in sorted(scripts_root.iterdir()):
         if not entry.is_dir():
@@ -87,6 +93,21 @@ def scan_scripts(scripts_root: pathlib.Path, top_n: int):
             if score:
                 files_with_bombs += 1
                 file_scores[f"{entry.name}/{f.relative_to(entry).as_posix()}"] = score
+            # Detect silently discarded non-void Func<...>/Predicate<...> delegate invocations
+            if has_rewind or not entry.name.startswith(KNOWN_SDK_PREFIXES):
+                dnames = set(NONVOID_DELEGATE_DECL.findall(txt))
+                if dnames:
+                    for lineno, line in enumerate(txt.splitlines(), 1):
+                        s = line.strip()
+                        if not s.endswith(");") or "=" in s or s.startswith("return "):
+                            continue
+                        for dname in dnames:
+                            if dname in ("Start", "operation"):
+                                continue
+                            if re.match(rf"^(?:this\.)?{re.escape(dname)}(?:\??\.Invoke)?\s*\(.*\)\s*;$", s):
+                                discarded_func_calls.append((f"{entry.name}/{f.relative_to(entry).as_posix()}:{lineno}", s))
+                                totals["discarded_func_call"] += 1
+                                break
 
         info = {
             "files": len(cs_files),
@@ -105,6 +126,7 @@ def scan_scripts(scripts_root: pathlib.Path, top_n: int):
         "by_assembly": by_asm,
         "top_files": file_scores.most_common(top_n),
         "suspected_unrecovered_assemblies": suspected_stubs,
+        "discarded_func_calls": discarded_func_calls,
     }
 
 
@@ -162,6 +184,42 @@ def main():
                 tmp_atlas_bugs.append((asset.relative_to(assets_root).as_posix(), meta_path.relative_to(assets_root).as_posix(), tt.group(1) if tt else "?"))
     report["dynamic_tmp_atlas_bugs"] = tmp_atlas_bugs
 
+    # Audit Unity reserved bundle folder names (*.framework, *.bundle, *.plugin) and folder .meta missing folderAsset: yes
+    reserved_folders = []
+    broken_folder_metas = []
+    if assets_root.is_dir():
+        for d in assets_root.rglob("*"):
+            if not d.is_dir():
+                continue
+            rel = d.relative_to(assets_root).as_posix()
+            if d.name.lower().endswith(RESERVED_UNITY_FOLDER_SUFFIXES):
+                reserved_folders.append(rel)
+            meta = d.with_name(d.name + ".meta")
+            if meta.is_file():
+                mtxt = meta.read_text(encoding="utf-8", errors="ignore")[:512]
+                if "folderAsset: yes" not in mtxt:
+                    broken_folder_metas.append(rel)
+    report["reserved_bundle_folders"] = reserved_folders
+    report["broken_folder_metas"] = broken_folder_metas
+
+    # Audit PresentationOverrides.json drift vs Addressables groups (if present)
+    po_drift = []
+    if groups_dir.is_dir():
+        reg_addrs = set()
+        for grp in groups_dir.glob("*.asset"):
+            for m in re.finditer(r"m_Address:\s*(.+)", grp.read_text(encoding="utf-8", errors="ignore")):
+                reg_addrs.add(m.group(1).strip().strip('"').strip("'"))
+        for po_path in assets_root.rglob("PresentationOverrides.json"):
+            try:
+                po = json.loads(po_path.read_text(encoding="utf-8", errors="ignore"))
+                for ov in po.get("overrides", []):
+                    sp = ov.get("sourcePath", "")
+                    if sp and sp not in reg_addrs:
+                        po_drift.append((sp, ov.get("overridePath", "")))
+            except Exception:
+                pass
+    report["presentation_override_drift"] = po_drift
+
     if args.json:
         pathlib.Path(args.json).write_text(json.dumps(report, indent=2), encoding="utf-8")
 
@@ -184,6 +242,23 @@ def main():
         print(f"\n=== DYNAMIC TMP FONT ATLAS FORMAT BUGS ({len(tmp_atlas_bugs)}) ===")
         for font_rel, meta_rel, tt in tmp_atlas_bugs[:20]:
             print(f"  {font_rel} -> {meta_rel} (textureType={tt}, must be 10/SingleChannel Alpha8 Uncompressed Readable)")
+
+    if reserved_folders or broken_folder_metas:
+        print(f"\n=== RESERVED/UNIMPORTED UNITY FOLDERS (reserved={len(reserved_folders)}, broken_meta={len(broken_folder_metas)}) ===")
+        for rel in reserved_folders[:20]:
+            print(f"  RESERVED FOLDER (Unity treats as opaque plugin bundle!): Assets/{rel}")
+        for rel in broken_folder_metas[:20]:
+            print(f"  MISSING 'folderAsset: yes' in .meta: Assets/{rel}.meta")
+
+    if po_drift:
+        print(f"\n=== PRESENTATION OVERRIDES ADDRESSABLES DRIFT ({len(po_drift)}) ===")
+        for sp, op in po_drift[:15]:
+            print(f"  UNREGISTERED sourcePath: {sp}  (override: {op})")
+
+    if report["discarded_func_calls"]:
+        print(f"\n=== SILENTLY DISCARDED NON-VOID DELEGATE CALLS ({len(report['discarded_func_calls'])}) ===")
+        for loc, stmt in report["discarded_func_calls"][:25]:
+            print(f"  {loc}: {stmt}")
 
     print(f"\n=== TOP {args.top} FILES BY BOMB COUNT ===")
     for f, score in report["top_files"]:
