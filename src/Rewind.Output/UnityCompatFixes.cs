@@ -72,6 +72,7 @@ internal static class UnityCompatFixes
         int rayHit = RewriteRaycastHitZeros(tree);
         int quatEuler = RewriteQuaternionEulerRad(tree);
         int refVec = RewriteReadonlyVectorCoordRefs(tree);
+        int roStruct = RewriteReadonlyStructCtors(tree);
         int inAsPtr = RewriteInParamAsPointer(tree);
         int hoist = HoistUseBeforeDeclareLocals(tree);
         int nestedPriv = PromoteSameFileNestedPrivateMembers(tree);
@@ -80,7 +81,7 @@ internal static class UnityCompatFixes
         int lambdaAttr = RewriteLambdaAttributes(tree);
         int emptyEnum = RewriteEmptyEnumerables(tree);
         int disamb = DisambiguateUnityTypes(tree);
-        return ctor + member + clear + rva + builder + awaiter + dec + easing + rayHit + quatEuler + refVec + inAsPtr + hoist + nestedPriv + catchObj + throwObj + lambdaAttr + emptyEnum + disamb;
+        return ctor + member + clear + rva + builder + awaiter + dec + easing + rayHit + quatEuler + refVec + roStruct + inAsPtr + hoist + nestedPriv + catchObj + throwObj + lambdaAttr + emptyEnum + disamb;
     }
 
     private static bool IsSystemType(IType? type, string fullName) =>
@@ -1738,12 +1739,27 @@ internal static class UnityCompatFixes
                 var assigns = md.Body.Descendants.OfType<AssignmentExpression>()
                     .Where(ae => ae.Left is IdentifierExpression id && id.Identifier == name)
                     .ToList();
-                bool hasVecPropRef = assigns.Any(ae =>
-                    ae.Right is DirectionExpression { Expression: MemberReferenceExpression { MemberName: "x" or "y" or "z", Target: MemberReferenceExpression { MemberName: var vp } } } &&
-                    vecProps.Contains(vp));
-                if (!hasVecPropRef) continue;
+                bool hasReadonlyRef = assigns.Any(ae =>
+                {
+                    if (ae.Right is not DirectionExpression { Expression: MemberReferenceExpression mre }) return false;
+                    // Case 1: ref Vector3.<prop>.<coord> (CS1612)
+                    if (mre.MemberName is "x" or "y" or "z" &&
+                        mre.Target is MemberReferenceExpression { MemberName: var vp } &&
+                        vecProps.Contains(vp))
+                        return true;
+                    // Case 2: ref <readonly struct field>.<member> (CS1650)
+                    if (mre.Target?.GetResolveResult() is MemberResolveResult { Member: IField { IsReadOnly: true } })
+                        return true;
+                    return false;
+                });
+                if (!hasReadonlyRef) continue;
                 // Safety: only demote when every assignment to `name` is a `ref` reassignment (no write-through).
                 if (!assigns.All(ae => ae.Right is DirectionExpression { FieldDirection: FieldDirection.Ref })) continue;
+                // Also ensure `name` is never passed as `ref`/`out` to a call.
+                bool passedByRef = md.Body.Descendants.OfType<DirectionExpression>()
+                    .Any(d => d.FieldDirection is FieldDirection.Ref or FieldDirection.Out &&
+                              d.Expression is IdentifierExpression id && id.Identifier == name);
+                if (passedByRef) continue;
                 // Demote `ref float x = ref __Rewind.Unset<float>.Value;` -> `float x = default;`
                 if (vds.Type is ComposedType ct) ct.HasRefSpecifier = false;
                 vds.Variables.First().Initializer = new DefaultValueExpression(vds.Type.Clone());
@@ -1756,6 +1772,144 @@ internal static class UnityCompatFixes
             }
         }
         return count;
+    }
+
+    /// <summary>
+    /// Reconstructs <c>target = new StructType(args...);</c> when IL2CPP expanded a <c>readonly struct</c>
+    /// constructor into consecutive field/property writes (<c>CS0191</c>/<c>CS0200</c>, e.g.
+    /// <c>array[0].Kind = ...; array[0].X = ...; array[0].Y = ...; array[0].Width = ...;</c>).
+    /// </summary>
+    private static int RewriteReadonlyStructCtors(AstNode tree)
+    {
+        int count = 0;
+        foreach (BlockStatement block in tree.Descendants.OfType<BlockStatement>().ToList())
+        {
+            var stmts = block.Statements.ToList();
+            for (int i = 0; i < stmts.Count; i++)
+            {
+                if (stmts[i] is not ExpressionStatement
+                    {
+                        Expression: AssignmentExpression
+                        {
+                            Operator: AssignmentOperatorType.Assign,
+                            Left: MemberReferenceExpression { MemberName: var firstMember } firstLhs,
+                            Right: var firstRhs,
+                        }
+                    })
+                    continue;
+                IType? structType = firstLhs.Target?.GetResolveResult()?.Type;
+                if (structType is not { IsReferenceType: false } || structType.Kind != TypeKind.Struct) continue;
+                ITypeDefinition? def = structType.GetDefinition();
+                if (def == null) continue;
+                // Only rewrite when at least one member is read-only (InitOnly field or getter-only property).
+                bool isReadonlyMember = def.Properties.Any(p => p.Name == firstMember && p.CanGet && !p.CanSet) ||
+                                        def.Fields.Any(f => f.Name == firstMember && f.IsReadOnly);
+                if (!isReadonlyMember && !def.IsReadOnly) continue;
+
+                // Collect matching writes to the same `target` (allowing pure __Rewind marker lines in between).
+                string targetKey = firstLhs.Target!.ToString();
+                var writes = new Dictionary<string, Expression>(StringComparer.OrdinalIgnoreCase)
+                {
+                    [firstMember] = firstRhs,
+                };
+                var writeStmts = new List<Statement> { stmts[i] };
+                int j = i + 1;
+                while (j < stmts.Count)
+                {
+                    Statement sj = stmts[j];
+                    if (sj is ExpressionStatement
+                        {
+                            Expression: AssignmentExpression
+                            {
+                                Operator: AssignmentOperatorType.Assign,
+                                Left: MemberReferenceExpression { MemberName: var mName } lhs,
+                                Right: var rhs,
+                            }
+                        } && lhs.Target?.ToString() == targetKey)
+                    {
+                        // Bail if RHS references target itself.
+                        if (rhs.DescendantsAndSelf.OfType<AstNode>().Any(n => n.ToString() == targetKey))
+                            break;
+                        writes[mName] = rhs;
+                        writeStmts.Add(sj);
+                        j++;
+                        continue;
+                    }
+                    if (sj is ExpressionStatement { Expression: InvocationExpression { Target: MemberReferenceExpression { Target: IdentifierExpression { Identifier: "__Rewind" } } } })
+                    {
+                        j++;
+                        continue;
+                    }
+                    break;
+                }
+                if (writes.Count < 2) continue;
+
+                // Pick a public/internal constructor whose parameters match all written member names (case-insensitive)
+                // and any omitted parameter is optional.
+                IMethod? bestCtor = null;
+                foreach (IMethod ctor in def.GetConstructors())
+                {
+                    if (ctor.Accessibility is not (Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal))
+                        continue;
+                    if (ctor.Parameters.Count < writes.Count) continue;
+                    bool allWrittenMatched = writes.Keys.All(wk =>
+                        ctor.Parameters.Any(p => string.Equals(p.Name, wk, StringComparison.OrdinalIgnoreCase)));
+                    bool allRequiredMatched = ctor.Parameters.All(p =>
+                        p.IsOptional || writes.ContainsKey(p.Name));
+                    if (!allWrittenMatched || !allRequiredMatched) continue;
+                    if (bestCtor == null || ctor.Parameters.Count < bestCtor.Parameters.Count)
+                        bestCtor = ctor;
+                }
+                if (bestCtor == null) continue;
+
+                var args = new List<Expression>();
+                foreach (IParameter p in bestCtor.Parameters)
+                {
+                    if (writes.TryGetValue(p.Name, out Expression? val))
+                        args.Add(val.Clone());
+                    else if (p.IsOptional)
+                    {
+                        if (p.HasConstantValueInSignature)
+                        {
+                            object? cv = p.GetConstantValue();
+                            args.Add(cv == null
+                                ? new NullReferenceExpression()
+                                : new PrimitiveExpression(cv));
+                        }
+                        else
+                            args.Add(new DefaultValueExpression(BuildAstTypeFromIType(p.Type)));
+                    }
+                }
+                AstType structAstType = BuildAstTypeFromIType(structType);
+                var oce = new ObjectCreateExpression(structAstType, args);
+                writeStmts[0].ReplaceWith(new ExpressionStatement(
+                    new AssignmentExpression(firstLhs.Target.Clone(), oce)));
+                for (int w = 1; w < writeStmts.Count; w++)
+                    writeStmts[w].Remove();
+                count++;
+                stmts = block.Statements.ToList();
+                i = Math.Max(-1, i - 1);
+            }
+        }
+        return count;
+    }
+
+    private static AstType BuildAstTypeFromIType(IType type)
+    {
+        if (type.FullName == "System.Boolean") return new PrimitiveType("bool");
+        if (type.FullName == "System.Int32") return new PrimitiveType("int");
+        if (type.FullName == "System.UInt32") return new PrimitiveType("uint");
+        if (type.FullName == "System.Int64") return new PrimitiveType("long");
+        if (type.FullName == "System.UInt64") return new PrimitiveType("ulong");
+        if (type.FullName == "System.Single") return new PrimitiveType("float");
+        if (type.FullName == "System.Double") return new PrimitiveType("double");
+        if (type.FullName == "System.String") return new PrimitiveType("string");
+        if (type.FullName == "System.Byte") return new PrimitiveType("byte");
+        if (type.FullName == "System.Int16") return new PrimitiveType("short");
+        if (type.FullName == "System.Object") return new PrimitiveType("object");
+        string fn = type.FullName;
+        if (string.IsNullOrEmpty(fn)) return new SimpleType(type.Name);
+        return BuildGlobalType(fn.Split('.'));
     }
 
     /// <summary>

@@ -31,7 +31,9 @@ public static partial class Decompiler
         ("RWSRC009", SourcePattern(@"\b_rewind_cg_[A-Za-z_]\w*_k__BackingField\b"),
             "Backing-field identity retained; a property call or getter/copy/setter sequence is not an identifier rename."),
         ("RWSRC010", SourcePattern(@"\b__Rewind\s*\.\s*(?:Ref|Sign|StringHash|Slerp|RotateTowards|Normalize|Cross|Project|ProjectOnPlane|Lerp|AngleAxis|FromToRotation|Inverse|LookRotation|TRS|TestPlanesAABB)\b"),
-            "Nonstandard recovery helper retained; no generic source-level replacement contract is assumed.")
+            "Nonstandard recovery helper retained; no generic source-level replacement contract is assumed."),
+        ("RWSRC011", SourcePattern(@"BitConverter\.Int64BitsToDouble\s*\(\s*\(long\)\s*(?:source|awaiter|task)\b"),
+            "Possible shared-generic return/slot aliasing: integer/reference slot reinterpreted as double (check Func<T> delegate ABI).")
     ];
 
     private static Regex SourcePattern(string pattern) =>

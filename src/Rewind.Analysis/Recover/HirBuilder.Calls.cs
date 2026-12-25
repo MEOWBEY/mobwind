@@ -3148,7 +3148,7 @@ public sealed partial class HirBuilder
         if (_m.Image.Arch == Rewind.Binary.CpuArch.Arm64 && _ptr == 8 &&
             (isVoidShared || isFuncShared) && invoke.DeclaringType.GenericParameters.Length > 0 &&
             classArgs.Length == invoke.DeclaringType.GenericParameters.Length &&
-            paramCount is >= 1 and <= 5 &&
+            paramCount is >= 0 and <= 5 &&
             IsDelegateFieldRead(IntAt(call, 0), del, "method_code") &&
             IsDelegateFieldRead(IntAt(call, methodArgPos), del, "method"))
         {
