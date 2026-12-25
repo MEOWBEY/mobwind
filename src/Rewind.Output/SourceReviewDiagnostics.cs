@@ -33,7 +33,17 @@ public static partial class Decompiler
         ("RWSRC010", SourcePattern(@"\b__Rewind\s*\.\s*(?:Ref|Sign|StringHash|Slerp|RotateTowards|Normalize|Cross|Project|ProjectOnPlane|Lerp|AngleAxis|FromToRotation|Inverse|LookRotation|TRS|TestPlanesAABB)\b"),
             "Nonstandard recovery helper retained; no generic source-level replacement contract is assumed."),
         ("RWSRC011", SourcePattern(@"BitConverter\.Int64BitsToDouble\s*\(\s*\(long\)\s*(?:source|awaiter|task)\b"),
-            "Possible shared-generic return/slot aliasing: integer/reference slot reinterpreted as double (check Func<T> delegate ABI).")
+            "Possible shared-generic return/slot aliasing: integer/reference slot reinterpreted as double (check Func<T> delegate ABI)."),
+        ("RWSRC012", SourcePattern(@"\bref\s+\*\(\s*[A-Za-z_][\w.<>,\[\]?]*\s*\*"),
+            "Raw pointer ref return/ternary (e.g. ref *(string*)<addr>) causes JIT InvalidProgramException at runtime."),
+        ("RWSRC013", SourcePattern(@"Enumerator\s*\*\)\s*\(&"),
+            "Unsafe pointer-to-local Enumerator.Dispose() causes stack corruption or main-thread spin; rewrite as foreach/using."),
+        ("RWSRC014", SourcePattern(@"\(\([A-Za-z_][\w.<>,\[\]]*\)\s*null\)\."),
+            "Dropped receiver call on null cast; guaranteed NullReferenceException at runtime if executed."),
+        ("RWSRC015", SourcePattern(@"__rewind_native_padding_[0-9A-Za-z_]+\s*=\s*(?:\([^)]+\)\s*)?__Rewind\.Opaque<[^>]+>\s*\(\s*""__undefined\(\)""\s*\)"),
+            "Uninitialized struct padding written via __undefined(); throws NotSupportedException at runtime (safe to zero with --unity-compat)."),
+        ("RWSRC016", SourcePattern(@"\b(?:__originalinvoker|__arrayaddress|__objklass|__interfaceentry|__native_0x[0-9A-Fa-f]+)\s*\("),
+            "Unrecovered native/runtime helper marker; likely throws NotSupportedException if hit in Play Mode.")
     ];
 
     private static Regex SourcePattern(string pattern) =>

@@ -328,9 +328,13 @@ def main() -> int:
         "2. Enable **Allow 'unsafe' Code** in Player Settings (or on generated `.asmdef` files).",
         "3. **Do NOT copy** rebuilt `UnityEngine.*.dll`, `mscorlib.dll`, or `System.*.dll` into Unity — Unity supplies the real runtime assemblies.",
         "4. Install third-party packages (`UniTask`, `VContainer`, `MessagePipe`, `Newtonsoft.Json`, `TextMeshPro`, etc.) from UPM / NuGet instead of copying decompiled third-party code.",
-        f"5. Copy only the game-owned source (`src/{primary or '<GameAssembly>'}/`, including `__Rewind.cs` and `__RewindPrecision.cs`).",
-        "6. Fix any non-`CS0617` Roslyn errors listed below (`CS0617` on `[CreateAssetMenu]` vanishes automatically inside real Unity).",
-        "7. Pair `script-map.tsv` with your AssetRipper scenes/prefabs to verify script bindings and check which `MonoBehaviour`/`ScriptableObject` scripts have `P0` gaps.",
+        "5. Import **TMP Essential Resources** (`Window > TextMeshPro > Import TMP Essential Resources`) before debugging magenta UI text/icons.",
+        f"6. Copy only the game-owned source (`src/{primary or '<GameAssembly>'}/`, including `__Rewind.cs` and `__RewindPrecision.cs`), preserving every AssetRipper `.cs.meta` GUID.",
+        "7. If Addressables `m_SerializeEntries` is empty, repopulate entries, register a runtime `IResourceLocator` alias resolver, and keep referenced assets outside `Assets/Packages/`.",
+        "8. In custom lit/toon URP shaders, gate vertex-color multiplication behind `#ifdef _VERTEXPAINT_ON` so non-vertex-painted meshes do not render black.",
+        "9. Fix any non-`CS0617` Roslyn errors listed below (`CS0617` on `[CreateAssetMenu]` vanishes automatically inside real Unity).",
+        "10. Pair `script-map.tsv` with your AssetRipper scenes/prefabs to verify script bindings and check which `MonoBehaviour`/`ScriptableObject` scripts have `P0` gaps.",
+        "11. **Play Mode debugging tips:** always delete `Temp/__Backupscenes` after killing a wedged Editor (prevents silent `Scene Backup Detected` modal), and remember games may set `Debug.unityLogger.filterLogType = LogType.Error` at boot (use file-flushed breadcrumbs when diagnosing hangs).",
         "",
         "## 2. Assembly Classification",
         "",
@@ -389,6 +393,17 @@ def main() -> int:
             f"- Tiers: `P0={rs.get('tiers', {}).get('P0', 0)}` (fix first), `P1={rs.get('tiers', {}).get('P1', 0)}`, `P2={rs.get('tiers', {}).get('P2', 0)}`, `P3={rs.get('tiers', {}).get('P3', 0)}` (safe to skip initially).",
             "",
         ])
+        traps = (rmap.get("cs_audit") or {}).get("runtime_traps") or []
+        if traps:
+            lines.extend([
+                "### Play Mode Runtime Traps (Fix Before Entering Play Mode)",
+                "",
+                "| Severity | Trap | Hits | Files | Note |",
+                "|---|---|---:|---:|---|",
+            ])
+            for t in traps:
+                lines.append(f"| **{t['severity']}** | `{t['id']}` | {t['hits']} | {t['files']} | {t['description']} |")
+            lines.append("")
 
     if args.assetripper_export and primary and scripts:
         audit = cross_reference_assetripper(Path(args.assetripper_export), primary, scripts)

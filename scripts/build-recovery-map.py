@@ -90,6 +90,22 @@ MARKER_RE = re.compile(r"\b(__Rewind\.(?:Opaque|Note|Reference|Effect|Stub)\w*)\
 CALL_IDENT_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 CS_METHOD_DEF_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 
+# Universal Play Mode runtime traps confirmed across Unity 6 IL2CPP recoveries.
+RUNTIME_TRAP_RULES = [
+    ("ref_raw_ptr", r"\bref\s+\*\(\s*[A-Za-z_][\w.<>,\[\]?]*\s*\*", "CRITICAL", "JIT InvalidProgramException (raw-pointer ref ternary/return)"),
+    ("enumerator_ptr_dispose", r"Enumerator\s*\*\)\s*\(&", "CRITICAL", "Stack corruption / main-thread spin on Enumerator.Dispose"),
+    ("padding_undefined", r'__rewind_native_padding_[0-9A-Za-z_]+\s*=\s*(?:\([^)]+\)\s*)?__Rewind\.Opaque<[^>]+>\s*\(\s*"__undefined\(\)"\s*\)', "HIGH", "Throws NotSupportedException when struct is built/stepped (auto-zeroed by --unity-compat)"),
+    ("null_receiver_call", r"\(\([A-Za-z_][\w.<>,\[\]]*\)\s*null\)\.", "HIGH", "Dropped receiver (guaranteed NullReferenceException if reached)"),
+    ("originalinvoker", r"\b__originalinvoker\(\)", "HIGH", "Lost local reference (typically inside List/HashSet/Dictionary check)"),
+    ("arrayaddress", r"\b__arrayaddress\(\)", "HIGH", "Unrecovered struct/array element address (sort/copy/pose loops)"),
+    ("struct_bits", r"\b__struct_bits\(", "MEDIUM", "Packed struct bitfield read (e.g. Color32 / bit-packed flags)"),
+    ("objklass_or_interfaceentry", r"\b(?:__objklass|__interfaceentry)\(\)", "HIGH", "Unrecovered runtime type test or interface vtable walk"),
+    ("native_0x", r"\b__native_0x[0-9A-Fa-f]+", "HIGH", "Unidentified native helper call (check Interlocked.Exchange / Unity runtime)"),
+    ("func_ref_cast", r"__Rewind\.Reference<[^>]+>\(", "MEDIUM", "Untyped int/slot cast to object (watch for dropped Func<T> return values)"),
+    ("throw_ex_stack_wipe", r"\bthrow ex\d*;", "LOW", "Direct throw ex; wipes original stack trace (prefer throw; / ExceptionDispatchInfo)"),
+]
+COMPILED_TRAP_RULES = [(k, re.compile(pat), sev, desc) for k, pat, sev, desc in RUNTIME_TRAP_RULES]
+
 
 def parse_method_parts(full: str) -> tuple[str, str]:
     """Return (type_name, short_method_name) from a mobwind signature string."""
@@ -157,6 +173,9 @@ def scan_cs_source(cs_dir: Path) -> dict:
     unbalanced_braces = []
     not_impl_count = 0
     total_lines = 0
+    trap_hits: Counter[str] = Counter()
+    trap_files: dict[str, set[str]] = defaultdict(set)
+    trap_samples: dict[str, list[str]] = defaultdict(list)
 
     for path in cs_files:
         try:
@@ -183,6 +202,14 @@ def scan_cs_source(cs_dir: Path) -> dict:
         if "NotImplementedException" in text:
             not_impl_count += text.count("NotImplementedException")
 
+        for tkey, trx, _, _ in COMPILED_TRAP_RULES:
+            matches = trx.findall(text)
+            if matches:
+                trap_hits[tkey] += len(matches)
+                trap_files[tkey].add(rel)
+                if len(trap_samples[tkey]) < 5:
+                    trap_samples[tkey].append(rel)
+
         # Count identifier call frequency (rough fan-in signal across project).
         for m in CALL_IDENT_RE.finditer(text):
             ident = m.group(1)
@@ -199,6 +226,18 @@ def scan_cs_source(cs_dir: Path) -> dict:
         "unbalanced_brace_files": unbalanced_braces[:20],
         "unbalanced_brace_count": len(unbalanced_braces),
         "top_marker_files": [{"file": f, "markers": c} for f, c in top_marker_files],
+        "runtime_traps": [
+            {
+                "id": tkey,
+                "severity": sev,
+                "hits": trap_hits[tkey],
+                "files": len(trap_files[tkey]),
+                "description": desc,
+                "sample_files": trap_samples[tkey],
+            }
+            for tkey, _, sev, desc in COMPILED_TRAP_RULES
+            if trap_hits[tkey] > 0
+        ],
         "type_file_index": type_file_index,
         "call_counts": call_counts,
     }
@@ -448,6 +487,17 @@ def write_markdown(path: Path, report: dict) -> None:
             ])
             for item in cs["top_marker_files"][:15]:
                 lines.append(f"| `{item['file']}` | {item['markers']} |")
+        if cs.get("runtime_traps"):
+            lines.extend([
+                "",
+                "### Play Mode Runtime Trap Audit (Universal Scan)",
+                "",
+                "| Severity | Trap | Hits | Files | Why It Matters | Sample |",
+                "|---|---|---:|---:|---|---|",
+            ])
+            for t in cs["runtime_traps"]:
+                sample = f"`{t['sample_files'][0]}`" if t["sample_files"] else ""
+                lines.append(f"| **{t['severity']}** | `{t['id']}` | {t['hits']} | {t['files']} | {t['description']} | {sample} |")
         lines.append("")
 
     path.write_text("\n".join(lines), encoding="utf-8")

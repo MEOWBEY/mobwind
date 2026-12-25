@@ -83,7 +83,9 @@ internal static class UnityCompatFixes
         int lambdaAttr = RewriteLambdaAttributes(tree);
         int emptyEnum = RewriteEmptyEnumerables(tree);
         int disamb = DisambiguateUnityTypes(tree);
-        return ctor + member + clear + rva + builder + awaiter + dec + easing + seqCopy + prof + rayHit + quatEuler + refVec + roStruct + inAsPtr + hoist + nestedPriv + catchObj + throwObj + lambdaAttr + emptyEnum + disamb;
+        int padUndef = RewriteNativePaddingUndefinedWrites(tree);
+        int catchRethrow = RewriteDirectCatchRethrows(tree);
+        return ctor + member + clear + rva + builder + awaiter + dec + easing + seqCopy + prof + rayHit + quatEuler + refVec + roStruct + inAsPtr + hoist + nestedPriv + catchObj + throwObj + lambdaAttr + emptyEnum + disamb + padUndef + catchRethrow;
     }
 
     private static bool IsSystemType(IType? type, string fullName) =>
@@ -2680,6 +2682,62 @@ internal static class UnityCompatFixes
             if (refOwner == declOwner || refOwner.Ancestors.OfType<TypeDeclaration>().Contains(declOwner)) continue;
             ed.Modifiers = (ed.Modifiers & ~Modifiers.Private) | Modifiers.Internal;
             promoted.Add(ed);
+            count++;
+        }
+        return count;
+    }
+
+    /// <summary>
+    /// Replaces uninitialized struct-padding writes (<c>s.__rewind_native_padding_0034_u4 = (uint)__Rewind.Opaque&lt;int&gt;("__undefined()")</c>)
+    /// with <c>0</c>. Compiler-inserted padding bytes have no source value and leaving <c>__undefined()</c>
+    /// throws <c>NotSupportedException</c> at runtime whenever the struct is constructed or stepped.
+    /// </summary>
+    private static int RewriteNativePaddingUndefinedWrites(AstNode tree)
+    {
+        int count = 0;
+        foreach (AssignmentExpression ae in tree.Descendants.OfType<AssignmentExpression>().ToList())
+        {
+            if (ae.Operator != AssignmentOperatorType.Assign) continue;
+            if (ae.Left is not MemberReferenceExpression mre) continue;
+            if (!mre.MemberName.StartsWith("__rewind_native_padding_", StringComparison.Ordinal)) continue;
+            Expression rhs = ae.Right;
+            while (rhs is CastExpression ce) rhs = ce.Expression;
+            if (rhs is InvocationExpression
+                {
+                    Target: MemberReferenceExpression { MemberName: "Opaque" } opTarget,
+                    Arguments.Count: 1
+                } inv &&
+                (opTarget.Target?.ToString()?.EndsWith("__Rewind", StringComparison.Ordinal) ?? false) &&
+                inv.Arguments.First() is PrimitiveExpression { Value: "__undefined()" })
+            {
+                ae.Right = new PrimitiveExpression(0);
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /// <summary>
+    /// Rewrites <c>throw ex;</c> directly inside a matching <c>catch (Exception ex)</c> clause
+    /// (when <c>ex</c> is never reassigned in the catch body) to bare <c>throw;</c>, preserving
+    /// the original stack trace rather than wiping it.
+    /// </summary>
+    private static int RewriteDirectCatchRethrows(AstNode tree)
+    {
+        int count = 0;
+        foreach (ThrowStatement ts in tree.Descendants.OfType<ThrowStatement>().ToList())
+        {
+            if (ts.Expression is not IdentifierExpression id || string.IsNullOrEmpty(id.Identifier)) continue;
+            CatchClause? cc = ts.Ancestors.OfType<CatchClause>().FirstOrDefault();
+            if (cc == null || cc.VariableName != id.Identifier) continue;
+            // Do not cross into a nested lambda / local function / anonymous method.
+            if (ts.Ancestors.TakeWhile(a => a != cc).Any(a => a is LambdaExpression or AnonymousMethodExpression or LocalFunctionDeclarationStatement))
+                continue;
+            // Ensure the caught variable is not reassigned anywhere in the catch body.
+            bool reassigned = cc.Body.Descendants.OfType<AssignmentExpression>()
+                .Any(ae => ae.Left is IdentifierExpression lhs && lhs.Identifier == id.Identifier);
+            if (reassigned) continue;
+            ts.ReplaceWith(new ThrowStatement());
             count++;
         }
         return count;
