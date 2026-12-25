@@ -85,7 +85,8 @@ internal static class UnityCompatFixes
         int disamb = DisambiguateUnityTypes(tree);
         int padUndef = RewriteNativePaddingUndefinedWrites(tree);
         int catchRethrow = RewriteDirectCatchRethrows(tree);
-        return ctor + member + clear + rva + builder + awaiter + dec + easing + seqCopy + prof + rayHit + quatEuler + refVec + roStruct + inAsPtr + hoist + nestedPriv + catchObj + throwObj + lambdaAttr + emptyEnum + disamb + padUndef + catchRethrow;
+        int cxxThrow = RewriteCxxThrowBlocks(tree);
+        return ctor + member + clear + rva + builder + awaiter + dec + easing + seqCopy + prof + rayHit + quatEuler + refVec + roStruct + inAsPtr + hoist + nestedPriv + catchObj + throwObj + lambdaAttr + emptyEnum + disamb + padUndef + catchRethrow + cxxThrow;
     }
 
     private static bool IsSystemType(IType? type, string fullName) =>
@@ -2738,6 +2739,57 @@ internal static class UnityCompatFixes
                 .Any(ae => ae.Left is IdentifierExpression lhs && lhs.Identifier == id.Identifier);
             if (reassigned) continue;
             ts.ReplaceWith(new ThrowStatement());
+            count++;
+        }
+        return count;
+    }
+
+    /// <summary>
+    /// Rewrites unrecovered IL2CPP C++ throw helper sequences (<c>__Rewind.Effect("__cxx_throw()")</c>)
+    /// inside a <c>catch</c> clause into a bare <c>throw;</c>, eliminating the guaranteed
+    /// <c>NotSupportedException</c> while preserving the original exception and stack trace.
+    /// </summary>
+    private static int RewriteCxxThrowBlocks(AstNode tree)
+    {
+        int count = 0;
+        foreach (ExpressionStatement stmt in tree.Descendants.OfType<ExpressionStatement>().ToList())
+        {
+            if (stmt.Expression is not InvocationExpression
+                {
+                    Target: MemberReferenceExpression { MemberName: "Effect" } target,
+                    Arguments.Count: 1
+                } inv)
+                continue;
+            if (!(target.Target?.ToString()?.EndsWith("__Rewind", StringComparison.Ordinal) ?? false))
+                continue;
+            if (inv.Arguments.First() is not PrimitiveExpression { Value: "__cxx_throw()" })
+                continue;
+            if (stmt.Ancestors.OfType<CatchClause>().FirstOrDefault() == null)
+                continue;
+            BlockStatement? block = stmt.Parent as BlockStatement;
+            if (block == null) continue;
+
+            // Remove any immediately preceding dead `__native_0x...` / `__store8(...)` / discard prep lines
+            // belonging solely to the C++ throw helper sequence, and optional trailing `return;`.
+            var toRemove = new List<Statement>();
+            for (AstNode? prev = stmt.PrevSibling; prev is Statement prevStmt; prev = prevStmt.PrevSibling)
+            {
+                string ps = prevStmt.ToString();
+                if (ps.Contains("__native_0x", StringComparison.Ordinal) ||
+                    ps.Contains("__store8(", StringComparison.Ordinal) ||
+                    ps.StartsWith("_ =", StringComparison.Ordinal) ||
+                    ps.Contains("Exception ex", StringComparison.Ordinal))
+                {
+                    toRemove.Add(prevStmt);
+                    continue;
+                }
+                break;
+            }
+            foreach (Statement r in toRemove) r.Remove();
+            if (stmt.NextSibling is ReturnStatement nextRet &&
+                (nextRet.Expression is null || string.IsNullOrWhiteSpace(nextRet.Expression.ToString())))
+                nextRet.Remove();
+            stmt.ReplaceWith(new ThrowStatement());
             count++;
         }
         return count;

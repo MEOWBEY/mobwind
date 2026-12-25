@@ -32,10 +32,13 @@ PATTERNS = {
     "ref_raw_ptr": re.compile(r"\bref\s+\*\("),
     "null_cast_call": re.compile(r"\(\([A-Za-z_][\w.<>,\[\]]*\)\s*null\)\."),
     "new_ret_default": re.compile(r"\bnew\s+[A-Za-z_][\w.<>:]*\([^;]*\);\s*return\s+default\s*;"),
+    "cxx_throw": re.compile(r"__cxx_throw\("),
+    "arrayaddress": re.compile(r"__arrayaddress\("),
     "rewind_ref": re.compile(r"__Rewind\.Reference<"),
 }
 
 STUB_PAT = re.compile(r"\breturn\s+(?:default|0f?|false|null)\s*;\s*\}\s*$", re.M)
+EMPTY_SETTER_PAT = re.compile(r"public\s+new\s+string\s+text\s*\{\s*get\s*\{\s*return\s+null;\s*\}\s*set\s*\{\s*\}\s*\}", re.S)
 
 KNOWN_SDK_PREFIXES = (
     "AdjustSdk", "AudienceNetwork", "Facebook.", "Firebase.", "GameAnalytics",
@@ -66,6 +69,8 @@ def scan_scripts(scripts_root: pathlib.Path, top_n: int):
             if "__Rewind" in txt:
                 has_rewind = True
             if len(txt) < 1200 and STUB_PAT.search(txt):
+                stub_like += 1
+            elif EMPTY_SETTER_PAT.search(txt):
                 stub_like += 1
             score = 0
             for k, rx in PATTERNS.items():

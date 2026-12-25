@@ -45,7 +45,11 @@ public static partial class Decompiler
         ("RWSRC016", SourcePattern(@"\b(?:__originalinvoker|__arrayaddress|__objklass|__interfaceentry|__native_0x[0-9A-Fa-f]+)\s*\("),
             "Unrecovered native/runtime helper marker; likely throws NotSupportedException if hit in Play Mode."),
         ("RWSRC017", SourcePattern(@"\bnew\s+[A-Za-z_][\w.<>:]*\([^;]*\);\s*return\s+default\s*;"),
-            "Constructed value followed immediately by `return default;`; likely a dropped indirect struct-return buffer on a tail-call.")
+            "Constructed value followed immediately by `return default;`; likely a dropped indirect struct-return buffer on a tail-call."),
+        ("RWSRC018", SourcePattern(@"\b(?:__cxx_throw|__arrayaddress)\s*\("),
+            "Unrecovered C++ throw helper or raw array-address marker; guaranteed NotSupportedException if executed."),
+        ("RWSRC019", SourcePattern(@"__Rewind\.Reference<[^>]+>\(\s*(?:long\s+)?(?:num\d*|bits)\s*\)"),
+            "Zero/numeric register promoted via __Rewind.Reference<T>(...); check for a dropped Func<T> delegate return value above it.")
     ];
 
     private static Regex SourcePattern(string pattern) =>
