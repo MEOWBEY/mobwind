@@ -21,9 +21,11 @@ internal static class RefLocals
     {
         if (Disabled) return 0;
         int given = 0;
+        var toHoist = new List<VariableDeclarationStatement>();
         foreach (VariableDeclarationStatement declaration in tree.Descendants.OfType<VariableDeclarationStatement>().ToList())
         {
             if (declaration.Type is not ComposedType { HasRefSpecifier: true } type) continue;
+            bool addedAny = false;
             foreach (VariableInitializer variable in declaration.Variables)
             {
                 if (variable.Initializer != null) continue;
@@ -35,7 +37,25 @@ internal static class RefLocals
                 var holder = new MemberReferenceExpression(new IdentifierExpression("__Rewind"), "Unset", argument);
                 variable.Initializer = new DirectionExpression(FieldDirection.Ref, new MemberReferenceExpression(holder, "Value"));
                 given++;
+                addedAny = true;
             }
+            if (addedAny) toHoist.Add(declaration);
+        }
+        // If a `ref T v = ref __Rewind.Unset<T>.Value;` sits after a label (or in a nested block reached
+        // by a goto from a branch that already ran `v = ref real;`), executing the initializer at runtime
+        // SILENTLY resets `v` back to Unset<T>.Value (default/null)! Hoist it to the top of the owning
+        // method/accessor/lambda body so it only runs once at entry.
+        foreach (VariableDeclarationStatement decl in toHoist)
+        {
+            BlockStatement? body = FindOwningBody(decl);
+            if (body == null || body.Statements.Count == 0) continue;
+            if (decl.Parent == body && !HasPrecedingLabelOrGoto(decl, body)) continue;
+            var names = decl.Variables.Select(v => v.Name).ToHashSet(StringComparer.Ordinal);
+            bool collides = body.Descendants.OfType<VariableInitializer>()
+                .Any(v => v.Parent != decl && names.Contains(v.Name));
+            if (collides) continue;
+            decl.Remove();
+            body.Statements.InsertBefore(body.Statements.First(), decl);
         }
         // ILSpy can emit invalid C# syntax like "(byte)(ref reference)" when IL converts a
         // merged managed pointer / bool flag with conv.u1. Rewrite it using Unsafe.AsPointer,
@@ -86,5 +106,27 @@ internal static class RefLocals
             }
         }
         return given;
+    }
+
+    private static BlockStatement? FindOwningBody(AstNode node)
+    {
+        for (AstNode? cur = node.Parent; cur != null; cur = cur.Parent)
+        {
+            if (cur is BlockStatement bs &&
+                bs.Parent is MethodDeclaration or Accessor or ConstructorDeclaration or OperatorDeclaration
+                    or LambdaExpression or AnonymousMethodExpression or LocalFunctionDeclarationStatement)
+                return bs;
+        }
+        return null;
+    }
+
+    private static bool HasPrecedingLabelOrGoto(VariableDeclarationStatement decl, BlockStatement body)
+    {
+        foreach (Statement stmt in body.Statements)
+        {
+            if (stmt == decl) break;
+            if (stmt is LabelStatement) return true;
+        }
+        return body.Descendants.OfType<GotoStatement>().Any();
     }
 }
