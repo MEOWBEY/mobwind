@@ -134,6 +134,34 @@ def main():
                 loc_mismatches.append((grp.name, m.group(1).strip()))
     report["localization_address_mismatches"] = loc_mismatches
 
+    # Also audit Dynamic TMP_FontAsset external atlas PNGs (AssetRipper imports 1x1 empty dynamic atlases as RGBA32 instead of SingleChannel Alpha8, corrupting Arabic/CJK/dynamic text)
+    tmp_atlas_bugs = []
+    if assets_root.is_dir():
+        guid_to_meta = {}
+        for meta in assets_root.rglob("*.png.meta"):
+            mtxt = meta.read_text(encoding="utf-8", errors="ignore")[:2048]
+            gm = re.search(r"guid:\s*([0-9a-f]+)", mtxt)
+            if gm:
+                guid_to_meta[gm.group(1)] = (meta, mtxt)
+        for asset in assets_root.rglob("*SDF*.asset"):
+            try:
+                head = asset.read_text(encoding="utf-8", errors="ignore")[:8192]
+            except OSError:
+                continue
+            if "m_AtlasPopulationMode: 1" not in head:
+                continue
+            am = re.search(r"m_AtlasTextures:\s*\n\s*-\s*\{[^}]*guid:\s*([0-9a-f]+)", head)
+            if not am:
+                continue
+            info = guid_to_meta.get(am.group(1))
+            if not info:
+                continue
+            meta_path, mtxt = info
+            tt = re.search(r"textureType:\s*(\d+)", mtxt)
+            if not tt or tt.group(1) != "10":
+                tmp_atlas_bugs.append((asset.relative_to(assets_root).as_posix(), meta_path.relative_to(assets_root).as_posix(), tt.group(1) if tt else "?"))
+    report["dynamic_tmp_atlas_bugs"] = tmp_atlas_bugs
+
     if args.json:
         pathlib.Path(args.json).write_text(json.dumps(report, indent=2), encoding="utf-8")
 
@@ -151,6 +179,11 @@ def main():
         print(f"\n=== ADDRESSABLES LOCALIZATION STRINGTABLE ADDRESS MISMATCHES ({len(loc_mismatches)}) ===")
         for gname, addr in loc_mismatches[:20]:
             print(f"  {gname}: '{addr}' (Unity.Localization expects '{{TableName}}_{{LocaleCode}}' or '{{TableName}} Shared Data')")
+
+    if tmp_atlas_bugs:
+        print(f"\n=== DYNAMIC TMP FONT ATLAS FORMAT BUGS ({len(tmp_atlas_bugs)}) ===")
+        for font_rel, meta_rel, tt in tmp_atlas_bugs[:20]:
+            print(f"  {font_rel} -> {meta_rel} (textureType={tt}, must be 10/SingleChannel Alpha8 Uncompressed Readable)")
 
     print(f"\n=== TOP {args.top} FILES BY BOMB COUNT ===")
     for f, score in report["top_files"]:

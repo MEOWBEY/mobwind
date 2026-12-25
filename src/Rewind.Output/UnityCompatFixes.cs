@@ -86,7 +86,8 @@ internal static class UnityCompatFixes
         int padUndef = RewriteNativePaddingUndefinedWrites(tree);
         int catchRethrow = RewriteDirectCatchRethrows(tree);
         int cxxThrow = RewriteCxxThrowBlocks(tree);
-        return ctor + member + clear + rva + builder + awaiter + dec + easing + seqCopy + prof + rayHit + quatEuler + refVec + roStruct + inAsPtr + hoist + nestedPriv + catchObj + throwObj + lambdaAttr + emptyEnum + disamb + padUndef + catchRethrow + cxxThrow;
+        int catchSpill = StripDeadCatchUndefinedSpills(tree);
+        return ctor + member + clear + rva + builder + awaiter + dec + easing + seqCopy + prof + rayHit + quatEuler + refVec + roStruct + inAsPtr + hoist + nestedPriv + catchObj + throwObj + lambdaAttr + emptyEnum + disamb + padUndef + catchRethrow + cxxThrow + catchSpill;
     }
 
     private static bool IsSystemType(IType? type, string fullName) =>
@@ -2791,6 +2792,53 @@ internal static class UnityCompatFixes
                 nextRet.Remove();
             stmt.ReplaceWith(new ThrowStatement());
             count++;
+        }
+        return count;
+    }
+
+    /// <summary>
+    /// Removes dead IL2CPP exception-slot spill pairs inside <c>catch</c> clauses:
+    /// <c>__Rewind.Opaque&lt;long&gt;("__undefined()");</c> immediately followed by
+    /// <c>__Rewind.Effect("__store8(__undefined(), tNN)");</c>.
+    /// The caught exception is already held in the C# <c>catch (Exception ex)</c> variable;
+    /// leaving the dead native stack-slot store throws <c>NotSupportedException("__undefined()")</c>
+    /// whenever the catch handler executes at runtime.
+    /// </summary>
+    private static int StripDeadCatchUndefinedSpills(AstNode tree)
+    {
+        int count = 0;
+        foreach (ExpressionStatement stmt in tree.Descendants.OfType<ExpressionStatement>().ToList())
+        {
+            if (stmt.Expression is not InvocationExpression
+                {
+                    Target: MemberReferenceExpression { MemberName: "Opaque" } opTarget,
+                    Arguments.Count: 1
+                } opInv)
+                continue;
+            if (!(opTarget.Target?.ToString()?.EndsWith("__Rewind", StringComparison.Ordinal) ?? false))
+                continue;
+            if (opInv.Arguments.First() is not PrimitiveExpression { Value: "__undefined()" })
+                continue;
+            if (stmt.Ancestors.OfType<CatchClause>().FirstOrDefault() == null)
+                continue;
+            if (stmt.NextSibling is not ExpressionStatement
+                {
+                    Expression: InvocationExpression
+                    {
+                        Target: MemberReferenceExpression { MemberName: "Effect" } efTarget,
+                        Arguments.Count: 1
+                    } efInv
+                } nextStmt)
+                continue;
+            if (!(efTarget.Target?.ToString()?.EndsWith("__Rewind", StringComparison.Ordinal) ?? false))
+                continue;
+            if (efInv.Arguments.First() is not PrimitiveExpression { Value: string efArg } ||
+                !efArg.StartsWith("__store8(__undefined(), ", StringComparison.Ordinal))
+                continue;
+
+            nextStmt.Remove();
+            stmt.Remove();
+            count += 2;
         }
         return count;
     }
