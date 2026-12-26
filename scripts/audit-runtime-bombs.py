@@ -143,6 +143,7 @@ def main():
     ap.add_argument("--top", type=int, default=20)
     ap.add_argument("--json", help="Optional output JSON path")
     ap.add_argument("--fail-on-stub", action="store_true", help="Exit 1 if non-SDK unrecovered stubs exist")
+    ap.add_argument("--strict", action="store_true", help="Exit 1 on any critical P0 runtime bomb")
     args = ap.parse_args()
 
     root = pathlib.Path(args.scripts)
@@ -277,6 +278,19 @@ def main():
 
     if args.fail_on_stub and report["suspected_unrecovered_assemblies"]:
         sys.exit(1)
+
+    if args.strict:
+        critical_keys = (
+            "ref_string_addr", "broken_async_finally", "dropped_finally",
+            "frame", "undefined", "discarded_func_call",
+            "event_remove_is_combine", "event_add_is_remove",
+        )
+        crit_found = {k: report["totals"][k] for k in critical_keys if report["totals"].get(k, 0) > 0}
+        if crit_found:
+            print("\n[STRICT FAIL] Critical runtime bombs detected:")
+            for k, v in crit_found.items():
+                print(f"  {v:5d}x  {k}")
+            sys.exit(1)
 
 
 if __name__ == "__main__":
