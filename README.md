@@ -69,14 +69,18 @@ Measured across **eight production Unity IL2CPP Android ARM64 builds** (metadata
   - `export-assetripper.ps1` — headless AssetRipper 2.0 helper posting explicit `POST /Settings/Update` settings (`Decompiled`, `PreferWav`, `CSharp9_0`, `PublicizeAssemblies=False`).
   - `remap-package-guids.py` — remaps AssetRipper package script GUIDs (`Decompiled` `Library/PackageCache/` matches and optional Hybrid/DLL synthetic uGUI GUIDs) inside `.unity`/`.prefab`/`.asset` YAML.
   - `post-assetripper-repair.py` + `templates/PostAssetRipperRepair.cs` — one-click repair (fixes Unity-reserved `*.framework`/`*.bundle`/`*.plugin` folders & `.meta`s, syncs **100%** of Addressables keys/labels from original `catalog.bin`, reimports Dynamic TMP atlases `RGBA32 → Alpha8`, upgrades UI sprites, checks `QualitySettings` shadows).
-  - `audit-runtime-bombs.py` — pre-Play-Mode / pre-Android-build gate catching stubbed non-SDK assemblies, `discarded_func_call`, `ref_string_addr` (guaranteed Clang C++ error), `broken_async_finally`, `dropped_finally`, `stack_check_fail`, `array_set_at`, Localization key mismatches, Dynamic TMP `RGBA32` atlases, and reserved folder names.
+  - `audit-runtime-bombs.py` — pre-Play-Mode / pre-Android-build gate catching stubbed non-SDK assemblies, `discarded_func_call`, `ref_string_addr` (guaranteed Clang C++ error), `broken_async_finally`, `dropped_finally`, `stack_check_fail`, `array_set_at`, event add/remove bugs, Localization key mismatches, Dynamic TMP `RGBA32` atlases, and reserved folder names (`--strict` fails on critical P0 bombs).
+  - `probe-metadata.py` — zero-dependency `<0.5s` `global-metadata.dat` prober (supports `v24–v31` and Unity 6 `v39` packed 36-byte `Il2CppImageDefinition`) with `--filter` and `--json`.
+  - `scan-stale-and-decls.py` — pre-Unity structural sanity (`braces`, `goto`/labels, empty args), `stale_read_risk`, stub/`extern` audit, `BetterCpp2IL`-style AST cleanup counts, and `--metadata` type-coverage diff.
+  - `mobwind-simplify-preview.py` — safe dry-run-by-default C# readability simplifier (`inline_decl_return`, `invert_empty_if_else`; pass `--apply` to write).
+  - `mobwind_mcp.py` — zero-dependency stdio JSON-RPC 2.0 MCP server exposing 5 tools (`mobwind_probe_metadata`, `mobwind_audit_runtime_bombs`, `mobwind_scan_stale_and_decls`, `mobwind_search_symbol`, `mobwind_read_slice`) directly to AI coding agents (`--self-test` supported).
   - `check-android-cpp.py` + `templates/AndroidBuildRunner.cs` — parallel Clang `-fsyntax-only` sweep over `Library/Bee/Player*.dag.json` (finds every C++ error in one pass) + stripped `libil2cpp.so` smoke-link (`-Wl,--strip-debug -Wl,--no-undefined`) + Release `OptimizeSize` APK builder.
   - `templates/qa-crawler.cs` — reusable automated Play Mode QA crawler template.
 - **Universal Recovery & `--unity-compat` Passes:**
   - `StaticPartsPlace` (`HirBuilder.Values.cs`) splits ARM64 LLVM-coalesced wide static `.cctor` stores (`strh`/`stur d`/`str q`).
   - `SelectedLiteralAddressLoad` (`HirBuilder.SelectedFields.cs`) resolves both `Op.Select` (`csel`) and `Op.Phi` merging string storage addresses with `StringLiteral` metadata usage slots (eliminates `ref *(string*)<addr>` C# / Clang IL2CPP `uintptr_t -> String_t*` errors).
   - Invariant single-register value-type `ArraySetAt`/`ArrayGetAt` (`HirBuilder.Calls.cs`) for ≤8B non-HFA structs (`CancellationToken[]`, `DateTime[]`, `Color32[]`).
-  - `UnityCompatFixes.cs` AST passes: `RewriteCatchToBuilderSetException`, `RewriteAsyncFinallyStateChecks`, `RewriteStackCheckFailBlocks`, `StripDeadCatchUndefinedSpills`, `RewriteCxxThrowBlocks`, `RewriteNativePaddingUndefinedWrites`, `RewriteDirectCatchRethrows`.
+  - `UnityCompatFixes.cs` AST passes: `RewriteCatchToBuilderSetException`, `RewriteAsyncFinallyStateChecks`, `RewriteStackCheckFailBlocks`, `RewriteAliasedBoolRefFlags` (`ref *(flag ? 1 : null)` + `Unsafe.AsPointer` → plain `byte` local), `StripDeadCatchUndefinedSpills`, `RewriteCxxThrowBlocks`, `RewriteNativePaddingUndefinedWrites`, `RewriteDirectCatchRethrows`.
 
 ---
 
@@ -122,6 +126,14 @@ python scripts/build-recovery-map.py <out-dir>
 python scripts/build-compile-check.py <out-dir> --assembly <AssemblyName> --two-pass --update-map
 python scripts/build-unity-guide.py <out-dir> --assembly <AssemblyName>
 python scripts/export-p0-briefs.py <out-dir> --cs-dir <out-dir>/src
+# Pre-Unity zero-dependency gates (Python stdlib only — no .NET or Unity needed)
+python scripts/probe-metadata.py --metadata global-metadata.dat --filter <Name> --json
+python scripts/scan-stale-and-decls.py --scripts <out-dir>/src/<AssemblyName> --metadata global-metadata.dat --assembly <AssemblyName>.dll
+python scripts/audit-runtime-bombs.py --scripts <project>/Assets/Scripts --strict
+python scripts/mobwind-simplify-preview.py --scripts <out-dir>/src/<AssemblyName>
+
+# Optional: wire mobwind as a local MCP server (stdio JSON-RPC 2.0, 5 tools)
+python scripts/mobwind_mcp.py --self-test
 ```
 
 See [docs/RECOVERY-WORKFLOW.md](docs/RECOVERY-WORKFLOW.md) for the recommended recovery workflow and [docs/ARCHITECTURE-AND-ROADMAP.md](docs/ARCHITECTURE-AND-ROADMAP.md) for architecture notes and future direction.
