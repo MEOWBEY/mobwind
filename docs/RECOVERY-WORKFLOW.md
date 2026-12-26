@@ -55,7 +55,45 @@ Incomplete methods are ranked `P0–P3` using universal signals (stub status, ca
 - `__Rewind.Unset<T>.Value` — placeholder initializer for multi-branch `ref` locals (syntax helper, not a recovery gap).
 - `__Rewind.Note("...")` — diagnostic note explaining what remains unrecovered (no runtime effect).
 
-## 5. Comparing Changes Safely
+## 5. Post-Export Unity Repair, Play Mode QA & Android IL2CPP Build
+
+Once `mobwind` and AssetRipper outputs are merged into `project/`:
+
+1. **One-click Post-AssetRipper Repair** (`scripts/post-assetripper-repair.py` + `scripts/templates/PostAssetRipperRepair.cs`):
+   ```powershell
+   python scripts/post-assetripper-repair.py `
+     --project <project> `
+     --catalog-bin <extracted-apk>/assets/aa/catalog.bin `
+     --install-editor-menu --run-in-unity
+   ```
+   - Renames Unity-reserved bundle folders (`*.framework`, `*.bundle`, `*.plugin` → `*_framework`, etc.) and fixes folder `.meta` files missing `folderAsset: yes` (without this, Unity silently skips importing every asset inside exported package folders).
+   - Syncs **100%** of original Addressables addresses & labels directly from the APK's `assets/aa/catalog.bin` (including `PresentationOverrides` aliases, `.Png` casing, short sprite keys, and Localization `Locale-*` labels).
+   - Reimports Dynamic `TMP_FontAsset` external 1×1 atlases from `RGBA32` → `SingleChannel Alpha8` (`Uncompressed`, `Readable`, `sRGB=false`) and wires Arabic/CJK fallbacks (fixes corrupted/tiny Arabic/CJK glyphs).
+   - Upgrades UI/icon `TextureImporterType.Default` → `Sprite` and checks `QualitySettings` shadows.
+2. **Pre-Play-Mode & Pre-Build Audit** (`scripts/audit-runtime-bombs.py`):
+   ```powershell
+   python scripts/audit-runtime-bombs.py --scripts <project>/Assets/Scripts --fail-on-stub
+   ```
+   Flags unrecovered non-SDK assemblies, `discarded_func_call`, `ref_string_addr` (guaranteed Clang IL2CPP C++ error), `broken_async_finally`, `dropped_finally`, `throw_null_stub`, `stack_check_fail`, `array_set_at`, `reserved_bundle_folders`, `broken_folder_metas`, `presentation_override_drift`, Localization Addressables key mismatches, and Dynamic TMP `RGBA32` atlases.
+3. **Automated Play Mode QA Crawler** (`scripts/templates/qa-crawler.cs`):
+   Drive Boot → RTL shaping → locale switch → tabs → all popups → sidebar buttons → gameplay levels → win/restart until `0` runtime errors.
+4. **Android IL2CPP ARM64 Build + Parallel C++ Error Sweep**:
+   - Copy `scripts/templates/AndroidBuildRunner.cs` to `Assets/Editor/` and build with **Release (`BuildOptions.None` + `Il2CppCodeGeneration.OptimizeSize`)** to avoid the 7+ GB `-g` debug `.o` disk exhaustion trap.
+   - If any Clang `.cpp` error occurs, run the parallel `-fsyntax-only` sweep instead of rebuilding Unity one error at a time:
+     ```powershell
+     python scripts/check-android-cpp.py --project <project> --smoke-link --out logs/cpp-errors-all.txt
+     ```
+
+## 6. Root-Cause Failure Matrix (Why Recovered Games Break)
+
+| Layer | Typical Share | Symptom | Permanent Prevention |
+|---|---:|---|---|
+| **`mobwind` (IL2CPP → C#)** | ~60% | Air-shot collapse (`StaticPartsPlace` coalesced `.cctor` stores), blank UI cells (dropped `Func<T>` return), Clang `uintptr_t -> String_t*` (`ref *(string*)<addr>`), async `finally`/`catch` bombs, `SemaphoreSlim` deadlocks, `__ArraySetAt`, `__StackCheckFail` | Fixed upstream in `mobwind` (`HirBuilder.Values.cs`, `HirBuilder.SelectedFields.cs`, `HirBuilder.Calls.cs`, `UnityCompatFixes.cs`) + flagged by `audit-runtime-bombs.py` |
+| **AssetRipper export** | ~25% | Missing icons/prefabs (`*.framework` folder ignored by Unity), broken Addressables keys & non-default languages, garbled Arabic/CJK (`RGBA32` dynamic TMP atlas), dummy shaders, shadowless `QualitySettings` | Automated by `scripts/post-assetripper-repair.py` + `PostAssetRipperRepair.cs` + `catalog.bin` sync |
+| **Offline Publisher SDK stubs** | ~10% | Shop prices unavailable, IAP / Battle Pass / Rewarded Ads dead | Wire the game's built-in `SimulatorStoreService` / `EditorStoreProvider` & simulated ads when remote SDK is offline |
+| **Unity scene quirks** | ~5% | Gameplay loses shadows under additive boot scene | Search `gameObject.scene.GetRootGameObjects()` before `GameObject.Find("Directional Light")` |
+
+## 7. Comparing Changes Safely
 
 After any compiler/decompiler change, compare before/after runs across more than one assembly:
 

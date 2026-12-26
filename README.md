@@ -68,6 +68,15 @@ Measured across **eight production Unity IL2CPP Android ARM64 builds** (metadata
   - `build-unity-guide.py` — generates `UNITY-IMPORT-GUIDE.md`, `script-map.json`/`.tsv`, and (with AssetRipper) `scene-script-audit.json` supporting both `.cs.meta` and deterministic MD4 `.dll.meta` script bindings.
   - `export-assetripper.ps1` — headless AssetRipper 2.0 helper posting explicit `POST /Settings/Update` settings (`Decompiled`, `PreferWav`, `CSharp9_0`, `PublicizeAssemblies=False`).
   - `remap-package-guids.py` — remaps AssetRipper package script GUIDs (`Decompiled` `Library/PackageCache/` matches and optional Hybrid/DLL synthetic uGUI GUIDs) inside `.unity`/`.prefab`/`.asset` YAML.
+  - `post-assetripper-repair.py` + `templates/PostAssetRipperRepair.cs` — one-click repair (fixes Unity-reserved `*.framework`/`*.bundle`/`*.plugin` folders & `.meta`s, syncs **100%** of Addressables keys/labels from original `catalog.bin`, reimports Dynamic TMP atlases `RGBA32 → Alpha8`, upgrades UI sprites, checks `QualitySettings` shadows).
+  - `audit-runtime-bombs.py` — pre-Play-Mode / pre-Android-build gate catching stubbed non-SDK assemblies, `discarded_func_call`, `ref_string_addr` (guaranteed Clang C++ error), `broken_async_finally`, `dropped_finally`, `stack_check_fail`, `array_set_at`, Localization key mismatches, Dynamic TMP `RGBA32` atlases, and reserved folder names.
+  - `check-android-cpp.py` + `templates/AndroidBuildRunner.cs` — parallel Clang `-fsyntax-only` sweep over `Library/Bee/Player*.dag.json` (finds every C++ error in one pass) + stripped `libil2cpp.so` smoke-link (`-Wl,--strip-debug -Wl,--no-undefined`) + Release `OptimizeSize` APK builder.
+  - `templates/qa-crawler.cs` — reusable automated Play Mode QA crawler template.
+- **Universal Recovery & `--unity-compat` Passes:**
+  - `StaticPartsPlace` (`HirBuilder.Values.cs`) splits ARM64 LLVM-coalesced wide static `.cctor` stores (`strh`/`stur d`/`str q`).
+  - `SelectedLiteralAddressLoad` (`HirBuilder.SelectedFields.cs`) resolves both `Op.Select` (`csel`) and `Op.Phi` merging string storage addresses with `StringLiteral` metadata usage slots (eliminates `ref *(string*)<addr>` C# / Clang IL2CPP `uintptr_t -> String_t*` errors).
+  - Invariant single-register value-type `ArraySetAt`/`ArrayGetAt` (`HirBuilder.Calls.cs`) for ≤8B non-HFA structs (`CancellationToken[]`, `DateTime[]`, `Color32[]`).
+  - `UnityCompatFixes.cs` AST passes: `RewriteCatchToBuilderSetException`, `RewriteAsyncFinallyStateChecks`, `RewriteStackCheckFailBlocks`, `StripDeadCatchUndefinedSpills`, `RewriteCxxThrowBlocks`, `RewriteNativePaddingUndefinedWrites`, `RewriteDirectCatchRethrows`.
 
 ---
 
