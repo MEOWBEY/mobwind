@@ -2985,7 +2985,13 @@ internal static class UnityCompatFixes
                         !bodyText.Contains("Release", StringComparison.Ordinal) &&
                         !bodyText.Contains("isAlive", StringComparison.Ordinal) &&
                         !bodyText.Contains("Stop(", StringComparison.Ordinal) &&
-                        !bodyText.Contains("Cancel(", StringComparison.Ordinal))
+                        !bodyText.Contains("Cancel(", StringComparison.Ordinal) &&
+                        !bodyText.Contains("Interlocked.Exchange", StringComparison.Ordinal) &&
+                        !bodyText.Contains("Clear(", StringComparison.Ordinal) &&
+                        !bodyText.Contains("Unregister", StringComparison.Ordinal) &&
+                        !bodyText.Contains("Close(", StringComparison.Ordinal) &&
+                        !bodyText.Contains("SetActive(false", StringComparison.Ordinal) &&
+                        !bodyText.Contains("SetActive(value: false", StringComparison.Ordinal))
                         continue;
 
                     load4.ReplaceWith(new IdentifierExpression(stateFieldName));

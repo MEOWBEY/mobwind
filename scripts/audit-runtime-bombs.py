@@ -41,6 +41,12 @@ PATTERNS = {
     "stack_check_fail": re.compile(r"__StackCheckFail\("),
     "array_set_at": re.compile(r"__ArraySetAt\("),
     "rewind_ref": re.compile(r"__Rewind\.Reference<"),
+    "event_remove_is_combine": re.compile(r"\bremove\s*\{[^}]{0,350}Delegate\.Combine\(", re.S),
+    "event_add_is_remove": re.compile(r"\badd\s*\{[^}]{0,350}Delegate\.Remove\(", re.S),
+    "unity_event_null_listener": re.compile(r"AddListener\s*\(\s*null\s*\)"),
+    "on_destroy_calls_add": re.compile(r"void\s+OnDestroy\s*\([^)]*\)\s*\{[^}]{0,400}\.AddListener\(", re.S),
+    "unwrapped_enum_parse": re.compile(r"\bEnum\.Parse\s*\("),
+    "app_is_editor_leak": re.compile(r"\|\|\s*Application\.isEditor\b"),
 }
 
 NONVOID_DELEGATE_DECL = re.compile(r"\b(?:Func<[^;{}]+?>|Predicate<[^;{}]+?>|Comparison<[^;{}]+?>|Converter<[^;{}]+?>)\s+([A-Za-z_][A-Za-z0-9_]*)\b")
@@ -145,7 +151,11 @@ def main():
         sys.exit(2)
 
     report = scan_scripts(root, args.top)
-    # Also audit Addressables Unity.Localization StringTable address mismatches if Assets/AddressableAssetsData exists
+    # Also audit Unity Localization, TMP Atlas, reserved folders, etc.
+    for event_key in ("event_remove_is_combine", "event_add_is_remove", "unity_event_null_listener",
+                      "on_destroy_calls_add", "unwrapped_enum_parse", "app_is_editor_leak"):
+        if report["totals"].get(event_key, 0):
+            print(f"  [LIFECYCLE/EVENT WARN] {event_key}: {report['totals'][event_key]}x")
     assets_root = root.parent
     loc_mismatches = []
     groups_dir = assets_root / "AddressableAssetsData" / "AssetGroups"
