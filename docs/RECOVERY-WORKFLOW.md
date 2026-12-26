@@ -110,7 +110,7 @@ Inspired by `il2csharp`'s verification tooling and `BetterCpp2IL`'s AST simplifi
 
 | Script | Purpose | Example |
 |---|---|---|
-| `scripts/probe-metadata.py` | Fast (`<0.5s`) `global-metadata.dat` prober (supports `v24–v31` and Unity 6 `v39` packed 36-byte `Il2CppImageDefinition`) | `python scripts/probe-metadata.py --metadata global-metadata.dat --filter TrueLoop --json` |
+| `scripts/probe-metadata.py` | Fast (`<0.5s`) `global-metadata.dat` prober (supports `v24–v31` and Unity 6 `v39` packed 36-byte `Il2CppImageDefinition`) | `python scripts/probe-metadata.py --metadata global-metadata.dat --filter Assembly-CSharp --json` |
 | `scripts/scan-stale-and-decls.py` | Structural sanity (`braces`, `goto`/labels, empty args), `stale_read_risk`, stub/`extern` audit, AST cleanup counts, and `--metadata` type-coverage diff | `python scripts/scan-stale-and-decls.py --scripts project/Assets/Scripts/Game --metadata global-metadata.dat --assembly Game.dll` |
 | `scripts/audit-runtime-bombs.py --strict` | Fails with exit code `1` on P0 runtime/C++ bombs (`ref_string_addr`, `broken_async_finally`, `dropped_finally`, `frame`, `undefined`, `discarded_func_call`, event add/remove bugs) | `python scripts/audit-runtime-bombs.py --scripts project/Assets/Scripts --strict` |
 | `scripts/mobwind-simplify-preview.py` | Safe dry-run-by-default readability simplifier (`inline_decl_return`, `invert_empty_if_else`) | `python scripts/mobwind-simplify-preview.py --scripts project/Assets/Scripts/Game` |

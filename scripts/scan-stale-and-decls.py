@@ -13,7 +13,7 @@ Checks:
   4. Safe AST cleanup opportunities: empty if/else, redundant return temp, nested single-if.
 
 Usage:
-  python scripts/scan-stale-and-decls.py --scripts E:\\path\\to\\Assets\\Scripts\\TrueLoop.Game
+  python scripts/scan-stale-and-decls.py --scripts E:\\path\\to\\Assets\\Scripts\\Assembly-CSharp
   python scripts/scan-stale-and-decls.py --scripts ... --json report.json --strict
 """
 
@@ -218,7 +218,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Pre-Unity structural, stale-read, and AST-cleanup auditor")
     ap.add_argument("--scripts", required=True, help="Directory containing .cs files to scan")
     ap.add_argument("--metadata", help="Optional global-metadata.dat for type-coverage diff")
-    ap.add_argument("--assembly", help="Assembly filename (e.g. TrueLoop.Game.dll) when using --metadata")
+    ap.add_argument("--assembly", help="Assembly filename (e.g. Assembly-CSharp.dll) when using --metadata")
     ap.add_argument("--json", help="Optional path to write full JSON report")
     ap.add_argument("--top", type=int, default=15, help="Top files to display")
     ap.add_argument("--strict", action="store_true", help="Exit 1 on any structural issue")

@@ -12,7 +12,7 @@ files in ONE parallel pass, and optionally smoke-link `libil2cpp.so` with
 Usage:
   python scripts/check-android-cpp.py --project E:\\game\\project
   python scripts/check-android-cpp.py --project E:\\game\\project --all --workers 8 --smoke-link
-  python scripts/check-android-cpp.py --project E:\\game\\project --prefix TrueLoop,Generics,Assembly-CSharp
+  python scripts/check-android-cpp.py --project E:\\game\\project --prefix Game,Generics,Assembly-CSharp
 """
 
 import argparse

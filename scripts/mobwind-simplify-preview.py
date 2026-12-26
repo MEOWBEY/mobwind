@@ -9,8 +9,8 @@ Only performs strictly semantics-preserving rewrites:
   2. InvertEmptyIfElse:   "if (<cond>) { } else { <body> }" -> "if (!(<cond>)) { <body> }"
 
 Usage:
-  python scripts/mobwind-simplify-preview.py --scripts E:\\path\\to\\TrueLoop.Game
-  python scripts/mobwind-simplify-preview.py --scripts E:\\path\\to\\TrueLoop.Game --apply
+  python scripts/mobwind-simplify-preview.py --scripts E:\\path\\to\\Assembly-CSharp
+  python scripts/mobwind-simplify-preview.py --scripts E:\\path\\to\\Assembly-CSharp --apply
 """
 
 from __future__ import annotations

@@ -11,7 +11,7 @@ Usage (configure in your MCP client config):
     "mcpServers": {
       "mobwind": {
         "command": "python",
-        "args": ["E:/chaos-crew-tower-smash/mobwind/scripts/mobwind_mcp.py"]
+        "args": ["<path/to/mobwind>/scripts/mobwind_mcp.py"]
       }
     }
   }
@@ -65,7 +65,7 @@ TOOLS = [
             "properties": {
                 "scripts_dir": {"type": "string", "description": "Absolute path to recovered .cs directory"},
                 "metadata_path": {"type": "string", "description": "Optional global-metadata.dat for type-coverage diff"},
-                "assembly": {"type": "string", "description": "Optional assembly name (e.g. TrueLoop.Game.dll)"},
+                "assembly": {"type": "string", "description": "Optional assembly name (e.g. Assembly-CSharp.dll)"},
                 "top": {"type": "integer", "description": "Top files to include (default 15)"},
             },
             "required": ["scripts_dir"],

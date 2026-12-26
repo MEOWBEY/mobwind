@@ -11,7 +11,7 @@ with zero external dependencies (stdlib only).
 
 Usage:
   python scripts/probe-metadata.py --metadata path/to/global-metadata.dat
-  python scripts/probe-metadata.py --metadata path/to/global-metadata.dat --json --filter TrueLoop
+  python scripts/probe-metadata.py --metadata path/to/global-metadata.dat --json --filter Assembly-CSharp
 """
 
 from __future__ import annotations
