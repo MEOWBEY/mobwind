@@ -89,8 +89,9 @@ internal static class UnityCompatFixes
         int catchSetEx = RewriteCatchToBuilderSetException(tree);
         int asyncFinally = RewriteAsyncFinallyStateChecks(tree);
         int stackCheck = RewriteStackCheckFailBlocks(tree);
+        int boolRefFlags = RewriteAliasedBoolRefFlags(tree);
         int catchSpill = StripDeadCatchUndefinedSpills(tree);
-        return ctor + member + clear + rva + builder + awaiter + dec + easing + seqCopy + prof + rayHit + quatEuler + refVec + roStruct + inAsPtr + hoist + nestedPriv + catchObj + throwObj + lambdaAttr + emptyEnum + disamb + padUndef + catchRethrow + cxxThrow + catchSetEx + asyncFinally + stackCheck + catchSpill;
+        return ctor + member + clear + rva + builder + awaiter + dec + easing + seqCopy + prof + rayHit + quatEuler + refVec + roStruct + inAsPtr + hoist + nestedPriv + catchObj + throwObj + lambdaAttr + emptyEnum + disamb + padUndef + catchRethrow + cxxThrow + catchSetEx + asyncFinally + stackCheck + boolRefFlags + catchSpill;
     }
 
     private static bool IsSystemType(IType? type, string fullName) =>
@@ -3061,6 +3062,159 @@ internal static class UnityCompatFixes
             count++;
         }
         return count;
+    }
+
+    /// <summary>
+    /// Rewrites IL2CPP's aliased pointer-encoded boolean flags in async state machines:
+    /// <code>
+    /// ref SM reference = ref __Rewind.Unset&lt;SM&gt;.Value;
+    /// reference = ref *(flag ? ((SM*)1) : ((SM*)null)); // or ref *(SM*)0L / ref this
+    /// byte b = (byte)((UIntPtr)Unsafe.AsPointer(ref reference));
+    /// </code>
+    /// into a plain <c>byte __rewind_flag_&lt;name&gt; = 0;</c> local, eliminating <c>ref *(T*)</c>,
+    /// <c>Unsafe.AsPointer</c>, <c>CS8500</c>, and <c>CS9085</c>.
+    /// </summary>
+    private static int RewriteAliasedBoolRefFlags(AstNode tree)
+    {
+        int count = 0;
+        foreach (MethodDeclaration md in tree.Descendants.OfType<MethodDeclaration>().ToList())
+        {
+            if (md.Body == null) continue;
+            var decls = md.Body.Descendants.OfType<VariableDeclarationStatement>()
+                .Where(vds => vds.Variables.Count == 1 &&
+                              vds.Type is ComposedType ct && ct.HasRefSpecifier &&
+                              vds.Variables.First().Initializer is DirectionExpression
+                              {
+                                  FieldDirection: FieldDirection.Ref,
+                                  Expression: MemberReferenceExpression { MemberName: "Value" } mre
+                              } &&
+                              mre.ToString().Contains("Unset<", StringComparison.Ordinal))
+                .ToList();
+            if (decls.Count == 0) continue;
+
+            foreach (var vds in decls)
+            {
+                var vi = vds.Variables.First();
+                string name = vi.Name;
+                if (string.IsNullOrEmpty(name)) continue;
+
+                // Collect every identifier referencing this local inside the method body.
+                var uses = md.Body.Descendants.OfType<IdentifierExpression>()
+                    .Where(id => id.Identifier == name)
+                    .ToList();
+                if (uses.Count == 0) continue;
+
+                var ptrAssigns = new List<(AssignmentExpression Ae, Expression ByteExpr)>();
+                var thisAssigns = new List<AssignmentExpression>();
+                var asPtrReads = new List<AstNode>();
+                bool safe = true;
+
+                foreach (var id in uses)
+                {
+                    if (id.Parent is AssignmentExpression ae && ae.Left == id &&
+                        ae.Right is DirectionExpression { FieldDirection: FieldDirection.Ref, Expression: var rhs })
+                    {
+                        if (rhs is ThisReferenceExpression)
+                        {
+                            thisAssigns.Add(ae);
+                            continue;
+                        }
+                        if (rhs is UnaryOperatorExpression { Operator: UnaryOperatorType.Dereference, Expression: var ptrExpr })
+                        {
+                            while (ptrExpr is ParenthesizedExpression pe) ptrExpr = pe.Expression;
+                            if (ExtractByteFlagFromPtrExpr(ptrExpr) is { } byteExpr)
+                            {
+                                ptrAssigns.Add((ae, byteExpr));
+                                continue;
+                            }
+                        }
+                        safe = false;
+                        break;
+                    }
+                    if (id.Parent is DirectionExpression { FieldDirection: FieldDirection.Ref } dir &&
+                        dir.Parent is InvocationExpression inv &&
+                        inv.Target is MemberReferenceExpression { MemberName: "AsPointer" } &&
+                        inv.ToString().Contains("Unsafe.AsPointer", StringComparison.Ordinal))
+                    {
+                        // Climb enclosing (UIntPtr) / (byte) casts.
+                        AstNode top = inv;
+                        while (top.Parent is CastExpression || top.Parent is ParenthesizedExpression)
+                            top = top.Parent;
+                        asPtrReads.Add(top);
+                        continue;
+                    }
+                    safe = false;
+                    break;
+                }
+
+                if (!safe || ptrAssigns.Count == 0 || asPtrReads.Count == 0) continue;
+
+                string flagName = "__rewind_flag_" + name;
+                vds.ReplaceWith(new VariableDeclarationStatement(
+                    new PrimitiveType("byte"),
+                    flagName,
+                    new PrimitiveExpression((byte)0)));
+                foreach (var (ae, byteExpr) in ptrAssigns)
+                {
+                    ae.Left.ReplaceWith(new IdentifierExpression(flagName));
+                    ae.Right.ReplaceWith(byteExpr);
+                    count++;
+                }
+                foreach (var ae in thisAssigns)
+                {
+                    ae.Left.ReplaceWith(new IdentifierExpression(flagName));
+                    ae.Right.ReplaceWith(new PrimitiveExpression((byte)0));
+                    count++;
+                }
+                foreach (var top in asPtrReads)
+                {
+                    top.ReplaceWith(new IdentifierExpression(flagName));
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    private static Expression? ExtractByteFlagFromPtrExpr(Expression expr)
+    {
+        while (expr is ParenthesizedExpression pe) expr = pe.Expression;
+        if (expr is ConditionalExpression ce)
+        {
+            Expression t = UnwrapPtrCast(ce.TrueExpression);
+            Expression f = UnwrapPtrCast(ce.FalseExpression);
+            if (IsLiteralZeroOrNull(f) && IsLiteralOne(t))
+                return new CastExpression(new PrimitiveType("byte"),
+                    new ParenthesizedExpression(new ConditionalExpression(ce.Condition.Clone(), new PrimitiveExpression(1), new PrimitiveExpression(0))));
+            if (IsLiteralZeroOrNull(t) && IsLiteralOne(f))
+                return new CastExpression(new PrimitiveType("byte"),
+                    new ParenthesizedExpression(new ConditionalExpression(ce.Condition.Clone(), new PrimitiveExpression(0), new PrimitiveExpression(1))));
+            return null;
+        }
+        if (expr is CastExpression cast && cast.Type is ComposedType ct && ct.PointerRank > 0)
+        {
+            Expression inner = cast.Expression;
+            while (inner is ParenthesizedExpression pe2) inner = pe2.Expression;
+            if (IsLiteralZeroOrNull(inner)) return new PrimitiveExpression((byte)0);
+            if (IsLiteralOne(inner)) return new PrimitiveExpression((byte)1);
+            return new CastExpression(new PrimitiveType("byte"), new ParenthesizedExpression(inner.Clone()));
+        }
+        return null;
+
+        static Expression UnwrapPtrCast(Expression e)
+        {
+            while (e is ParenthesizedExpression p) e = p.Expression;
+            if (e is CastExpression c && c.Type is ComposedType ct2 && ct2.PointerRank > 0)
+            {
+                e = c.Expression;
+                while (e is ParenthesizedExpression p2) e = p2.Expression;
+            }
+            return e;
+        }
+        static bool IsLiteralZeroOrNull(Expression e) =>
+            e is NullReferenceExpression || e is PrimitiveExpression { Value: 0 or 0L or 0u or 0UL or (byte)0 };
+        static bool IsLiteralOne(Expression e) =>
+            e is PrimitiveExpression { Value: 1 or 1L or 1u or 1UL or (byte)1 };
     }
 
     /// <summary>
