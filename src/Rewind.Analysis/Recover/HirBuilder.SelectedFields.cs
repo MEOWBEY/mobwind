@@ -128,24 +128,20 @@ public sealed partial class HirBuilder
     private static readonly bool NoSelectedLiteralLoads =
         Environment.GetEnvironmentVariable("REWIND_NO_SELECTED_LITERAL_LOADS") != null;
 
-    // A native conditional select can pick between a managed string storage address (field/local/element)
-    // and a read-only StringLiteral metadata usage slot before dereferencing the chosen address with a single
-    // load. Evaluating the select as a typed pointer mixes ByRef<string> with an integer slot address; instead,
-    // turn the dereferenced choice into a managed HSelect of the two string values (only the taken arm executes).
+    // A native conditional select (Op.Select / csel) OR a single-use Op.Phi merging branches can pick
+    // between a managed string storage address (field/local/element) and a read-only StringLiteral
+    // metadata usage slot before dereferencing the chosen address with a single load. Evaluating the
+    // choice as a typed pointer mixes ByRef<string> with an integer slot address (causing invalid
+    // `ref *(string*)<addr>` C# and Clang C++ `uintptr_t -> String_t*` compile errors in IL2CPP).
+    // Instead, turn the dereferenced choice into a managed HSelect (or HPhi) of the string values.
     private Place? SelectedLiteralAddressLoad(Node load)
     {
         if (NoSelectedLiteralLoads || _ptr != 8 || load.Op != Op.Load || load.Type != VT.I64 ||
             load.In.Length != 1 || load.Dead || load.Block is not { } block) return null;
-        Node select = load.In[0];
-        if (select.Dead || select.Op != Op.Select || select.Type != VT.I64 || select.In.Length != 3 ||
-            _materialize.Contains(select) || !ReferenceEquals(select.Block, block) ||
-            select.In[0].Type != VT.I1 ||
-            !_uses.TryGetValue(select, out List<Node>? users) ||
+        Node choice = load.In[0];
+        if (choice.Dead || choice.Type != VT.I64 || _materialize.Contains(choice) ||
+            !_uses.TryGetValue(choice, out List<Node>? users) ||
             !users.All(u => u.Dead || ReferenceEquals(u, load))) return null;
-        int start = block.Nodes.IndexOf(select), end = block.Nodes.IndexOf(load);
-        if (start < 0 || end <= start) return null;
-        for (int i = start + 1; i < end; i++)
-            if (!block.Nodes[i].Dead && block.Nodes[i].IsEffect) return null;
 
         HExpr? ResolveArm(Node arm, out bool isLiteral)
         {
@@ -164,11 +160,61 @@ public sealed partial class HirBuilder
             return null;
         }
 
-        if (ResolveArm(select.In[1], out bool firstLit) is not { Type: { } firstType } first ||
-            ResolveArm(select.In[2], out bool secondLit) is not { Type: { } secondType } second ||
-            (!firstLit && !secondLit)) return null;
-        TypeSig resultType = firstType.Key == secondType.Key ? firstType
-            : firstType is PrimitiveSig { Element: Il2CppTypeEnum.Object } ? firstType : secondType;
-        return new PChosenValue(new HSelect(Condition(select.In[0]), first, second) { Type = resultType });
+        // Case 1: Op.Select (csel) in the same block.
+        if (choice.Op == Op.Select && choice.In.Length == 3 &&
+            ReferenceEquals(choice.Block, block) && choice.In[0].Type == VT.I1)
+        {
+            int start = block.Nodes.IndexOf(choice), end = block.Nodes.IndexOf(load);
+            if (start < 0 || end <= start) return null;
+            for (int i = start + 1; i < end; i++)
+                if (!block.Nodes[i].Dead && block.Nodes[i].IsEffect) return null;
+
+            if (ResolveArm(choice.In[1], out bool firstLit) is not { Type: { } firstType } first ||
+                ResolveArm(choice.In[2], out bool secondLit) is not { Type: { } secondType } second ||
+                (!firstLit && !secondLit)) return null;
+            TypeSig resultType = firstType.Key == secondType.Key ? firstType
+                : firstType is PrimitiveSig { Element: Il2CppTypeEnum.Object } ? firstType : secondType;
+            return new PChosenValue(new HSelect(Condition(choice.In[0]), first, second) { Type = resultType });
+        }
+
+        // Case 2: Op.Phi merging 2+ incoming string storage addresses / StringLiteral usage slots.
+        if (choice.Op == Op.Phi && choice.In.Length >= 2 && ReferenceEquals(choice.Block, block))
+        {
+            int end = block.Nodes.IndexOf(load);
+            if (end < 0) return null;
+            for (int i = 0; i < end; i++)
+                if (!block.Nodes[i].Dead && block.Nodes[i].IsEffect) return null;
+
+            var arms = new List<(Block Pred, HExpr Expr)>(choice.In.Length);
+            bool anyLiteral = false;
+            TypeSig? resultType = null;
+            for (int i = 0; i < choice.In.Length; i++)
+            {
+                if (i >= block.Preds.Count) return null;
+                if (ResolveArm(choice.In[i], out bool isLit) is not { Type: { } armType } armExpr) return null;
+                if (isLit) anyLiteral = true;
+                if (resultType == null) resultType = armType;
+                else if (resultType.Key != armType.Key)
+                    resultType = resultType is PrimitiveSig { Element: Il2CppTypeEnum.Object } ? resultType : armType;
+                arms.Add((block.Preds[i], armExpr));
+            }
+            if (!anyLiteral || resultType == null) return null;
+            // Only replace when every non-literal arm is a local/field/arg (safe at predecessor exit).
+            var phiVar = _h.NewLocal(resultType, "strPhi");
+            var phiLocal = new HLocal(phiVar) { Type = resultType };
+            foreach (var (pred, expr) in arms)
+            {
+                if (!_hblock.TryGetValue(pred, out var hpred)) return null;
+                var assign = new HAssign(phiLocal, expr);
+                int idx = hpred.Statements.Count;
+                if (idx > 0 && hpred.Statements[idx - 1] is HJump or HBranch or HSwitch or HReturn or HThrow)
+                    hpred.Statements.Insert(idx - 1, assign);
+                else
+                    hpred.Statements.Add(assign);
+            }
+            return new PChosenValue(phiLocal);
+        }
+
+        return null;
     }
 }

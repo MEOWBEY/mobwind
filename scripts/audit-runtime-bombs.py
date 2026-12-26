@@ -30,6 +30,7 @@ PATTERNS = {
     "struct_bits": re.compile(r"__struct_bits\("),
     "runtime_arr_cls": re.compile(r"__runtimearrayelementclass\("),
     "ref_raw_ptr": re.compile(r"\bref\s+\*\("),
+    "ref_string_addr": re.compile(r"\bref\s+\*\(\s*string\s*\*\s*\)\s*\d+L?"),
     "null_cast_call": re.compile(r"\(\([A-Za-z_][\w.<>,\[\]]*\)\s*null\)\."),
     "new_ret_default": re.compile(r"\bnew\s+[A-Za-z_][\w.<>:]*\([^;]*\);\s*return\s+default\s*;"),
     "cxx_throw": re.compile(r"__cxx_throw\("),
