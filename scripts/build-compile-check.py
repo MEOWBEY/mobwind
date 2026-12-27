@@ -373,7 +373,7 @@ def main() -> int:
 
     exit_code, stdout, raw_log = run_pass([], "pass1")
     pass2_info = None
-    parse_blocker_codes = {"CS1525", "CS1002", "CS1003", "CS1026", "CS1513", "CS1519", "CS8078"}
+    parse_blocker_codes = {"CS1525", "CS1002", "CS1003", "CS1026", "CS1513", "CS1519", "CS8078", "CS0619"}
 
     def parse_output(text: str):
         code_counts: Counter[str] = Counter()

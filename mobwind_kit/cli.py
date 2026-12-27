@@ -156,7 +156,7 @@ def _cmd_patch(args: argparse.Namespace) -> int:
 
 
 def _cmd_oracle(args: argparse.Namespace) -> int:
-    return run_semantic_oracle(keep_temp=args.keep_temp)
+    return run_semantic_oracle(mode=args.mode, unity_editor=args.unity_editor, keep_temp=args.keep_temp)
 
 
 def _cmd_mcp(args: argparse.Namespace) -> int:
@@ -257,6 +257,8 @@ def main(argv: list[str] | None = None) -> int:
     p_ver.set_defaults(func=_cmd_patch)
 
     p_oracle = sub.add_parser("oracle", help="Run semantic round-trip oracle (decompile -> recompile -> compare)")
+    p_oracle.add_argument("--mode", choices=("il", "arm64"), default="il", help="Round-trip mode: fast 'il' (default) or full 'arm64' IL2CPP compile+decompile")
+    p_oracle.add_argument("--unity-editor", default="auto", help="Unity Editor root for ARM64 IL2CPP toolchain")
     p_oracle.add_argument("--keep-temp", action="store_true")
     p_oracle.set_defaults(func=_cmd_oracle)
 

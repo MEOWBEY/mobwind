@@ -11,6 +11,7 @@ import sys
 from datetime import datetime, timezone
 
 _MARKER_RE = re.compile(r"__Rewind\.(?:Opaque|Effect|Reference|Note)\b")
+_BLOCKER_CODES = {"CS1525", "CS1002", "CS1003", "CS1026", "CS1513", "CS1519", "CS8078", "CS0619", "CS1069"}
 _LINE_ERR_RE = re.compile(
     r"^(?P<file>.+?)\((?P<line>\d+),(?P<col>\d+)\):\s*error\s+(?P<code>CS\d+):\s*(?P<msg>.+?)(?:\s+\[[^\]]+\])?$"
 )
@@ -273,7 +274,28 @@ def verify_patch(
     delta_errors = after["compile_errors"] - baseline["compile_errors"]
     delta_bombs = after["p0_bombs"] - baseline["p0_bombs"]
     delta_markers = after["markers"] - baseline["markers"]
-    accepted = (delta_bombs <= 0) and (delta_errors < 0 or (delta_errors == 0 and delta_markers < 0))
+    file_errors_before = baseline["file_errors"].get(norm_rel) or []
+    file_errors_after = after["file_errors"].get(norm_rel) or []
+    cleared_blocker = (
+        bool(file_errors_before)
+        and not file_errors_after
+        and any(e["code"] in _BLOCKER_CODES for e in file_errors_before)
+    )
+    if delta_bombs > 0:
+        accepted = False
+        reason = "rejected_p0_bomb"
+    elif delta_errors < 0:
+        accepted = True
+        reason = "global_errors_reduced"
+    elif delta_errors == 0 and delta_markers < 0:
+        accepted = True
+        reason = "markers_reduced"
+    elif cleared_blocker:
+        accepted = True
+        reason = "cleared_blocker_unlocked_binding"
+    else:
+        accepted = False
+        reason = "rejected_no_improvement"
 
     applied = False
     diff_path = None
@@ -318,6 +340,8 @@ def verify_patch(
         "reference_mode": after["reference_mode"],
         "accepted": accepted,
         "applied": applied,
+        "reason": reason,
+        "cleared_blocker": cleared_blocker,
         "baseline": {
             "compile_errors": baseline["compile_errors"],
             "p0_bombs": baseline["p0_bombs"],

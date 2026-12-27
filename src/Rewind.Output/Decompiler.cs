@@ -598,10 +598,102 @@ public static partial class Decompiler
         return result;
     }
 
-    private static string? ApplyUnityCompatIlFolding(string assemblyPath, string assemblyDirectory, Action<string> log, out string? tempDir, out int folded, out int apiBefore, out int apiAfter)
+    private static bool IsSameOrNestedInside(Mono.Cecil.TypeDefinition caller, Mono.Cecil.TypeDefinition owner)
+    {
+        for (var cur = caller; cur != null; cur = cur.DeclaringType)
+        {
+            if (cur == owner) return true;
+        }
+        return false;
+    }
+
+    private static bool IsSubclassOf(Mono.Cecil.TypeDefinition sub, Mono.Cecil.TypeDefinition baseType)
+    {
+        var cur = sub;
+        for (int depth = 0; depth < 32 && cur?.BaseType != null; depth++)
+        {
+            Mono.Cecil.TypeDefinition? resolved;
+            try { resolved = cur.BaseType.Resolve(); }
+            catch { return false; }
+            if (resolved == null) return false;
+            if (resolved == baseType) return true;
+            cur = resolved;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Widens in-module <c>private</c> (and non-subclass <c>protected</c>) fields/non-virtual methods
+    /// referenced across distinct types in the same assembly (caused by IL2CPP inlining) to
+    /// <c>internal</c>/<c>protected internal</c> so Unity compiles without <c>CS0122</c>.
+    /// </summary>
+    private static int PromoteCrossTypeInlinedPrivates(Mono.Cecil.ModuleDefinition module)
+    {
+        int promoted = 0;
+        foreach (var callerType in module.GetTypes())
+        {
+            foreach (var method in callerType.Methods)
+            {
+                if (!method.HasBody) continue;
+                foreach (var instr in method.Body.Instructions)
+                {
+                    if (instr.Operand is Mono.Cecil.FieldReference fr)
+                    {
+                        Mono.Cecil.FieldDefinition? fd;
+                        try { fd = fr.Resolve(); }
+                        catch { continue; }
+                        if (fd == null || fd.Module != module || fd.DeclaringType == null) continue;
+                        if (fd.IsPrivate && !IsSameOrNestedInside(callerType, fd.DeclaringType))
+                        {
+                            fd.IsPrivate = false;
+                            fd.IsAssembly = true;
+                            promoted++;
+                        }
+                        else if (fd.IsFamily && !IsSameOrNestedInside(callerType, fd.DeclaringType) && !IsSubclassOf(callerType, fd.DeclaringType))
+                        {
+                            fd.IsFamily = false;
+                            fd.IsFamilyOrAssembly = true;
+                            promoted++;
+                        }
+                        if (fd.DeclaringType.IsNestedPrivate && fd.DeclaringType.DeclaringType != null &&
+                            !IsSameOrNestedInside(callerType, fd.DeclaringType.DeclaringType))
+                        {
+                            fd.DeclaringType.IsNestedPrivate = false;
+                            fd.DeclaringType.IsNestedAssembly = true;
+                            promoted++;
+                        }
+                    }
+                    else if (instr.Operand is Mono.Cecil.MethodReference mr)
+                    {
+                        Mono.Cecil.MethodDefinition? md;
+                        try { md = mr.Resolve(); }
+                        catch { continue; }
+                        if (md == null || md.Module != module || md.DeclaringType == null) continue;
+                        if (md.IsVirtual || md.IsAbstract) continue;
+                        if (md.IsPrivate && !IsSameOrNestedInside(callerType, md.DeclaringType))
+                        {
+                            md.IsPrivate = false;
+                            md.IsAssembly = true;
+                            promoted++;
+                        }
+                        else if (md.IsFamily && !IsSameOrNestedInside(callerType, md.DeclaringType) && !IsSubclassOf(callerType, md.DeclaringType))
+                        {
+                            md.IsFamily = false;
+                            md.IsFamilyOrAssembly = true;
+                            promoted++;
+                        }
+                    }
+                }
+            }
+        }
+        return promoted;
+    }
+
+    private static string? ApplyUnityCompatIlFolding(string assemblyPath, string assemblyDirectory, Action<string> log, out string? tempDir, out int folded, out int promoted, out int apiBefore, out int apiAfter)
     {
         tempDir = null;
         folded = 0;
+        promoted = 0;
         apiBefore = 0;
         apiAfter = 0;
         try
@@ -619,7 +711,8 @@ public static partial class Decompiler
                     apiAfter += PublicApiContracts.FindViolations(method.Body).Sum(v => v.Count);
                 }
             }
-            if (folded == 0) return null;
+            promoted = PromoteCrossTypeInlinedPrivates(asm.MainModule);
+            if (folded == 0 && promoted == 0) return null;
             tempDir = Path.Combine(Path.GetTempPath(), "rewind-uc-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
             string outDll = Path.Combine(tempDir, Path.GetFileName(assemblyPath));
@@ -692,11 +785,11 @@ public static partial class Decompiler
         string? unityCompatTempDir = null;
         if (options.UnityCompat)
         {
-            string? patched = ApplyUnityCompatIlFolding(assemblyPath, assemblyDirectory, log, out unityCompatTempDir, out int utFolded, out int apiBefore, out int apiAfter);
+            string? patched = ApplyUnityCompatIlFolding(assemblyPath, assemblyDirectory, log, out unityCompatTempDir, out int utFolded, out int promotedPrivates, out int apiBefore, out int apiAfter);
             if (patched != null)
             {
                 assemblyPath = patched;
-                log($"unity-compat IL: folded {utFolded} UniTask sequence(s); PublicApiContracts private-field refs {apiBefore} -> {apiAfter}");
+                log($"unity-compat IL: folded {utFolded} UniTask sequence(s), promoted {promotedPrivates} cross-type private member(s); PublicApiContracts private-field refs {apiBefore} -> {apiAfter}");
             }
             else if (apiBefore > 0)
             {
