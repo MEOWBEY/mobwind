@@ -1,6 +1,26 @@
 # Changelog
 
-All notable additions on the `feat/unified-unity-pipeline` branch (merged into `main`).
+## Wave 2 Overhaul: One-Click Architecture, Semantic Helpers & `+747` Recovered Methods
+
+- **Constructor recovery (`ConstructorFolding.AllocateNullGuard.cs`, `ConstructorFolding.cs`):**
+  - Eliminates provably dead `if (alloc == null) throw new NullReferenceException();` guards on `HTypeOp.Allocate` so downstream constructor folding succeeds even when `KeepCopyNullGuards` is active (`giantrush`: **`90.88% → 97.71%`**, **`+717`** methods, **`Regressed: 0`**).
+  - Extends `Unifier.IsPlainArgument` / `Inert` / `ReadsMemory` to accept pure store-only value-type `HNewObject` arguments (e.g., `new Vector3(...)`), lifting `stackball` from **`98.68% → 99.46%`** (**`+10`** methods, only 7 gaps remaining).
+- **Semantic ARM64 helper recognition (`src/Rewind.Analysis/Runtime/Arm64SemanticHelpers.cs`):**
+  - Adds register-allocation- and BTI/NOP-independent fallback matchers for LL/SC `CompareExchange`, `Exchange`, and `GetInstanceFieldDataPointer` wired into `HelperShapes.Identify`.
+- **Interprocedural non-negative length proof (`src/Rewind.Analysis/Recover/InterproceduralFacts.cs`, `HirBuilder.ArrayAllocation.cs`):**
+  - Adds bounded, thread-safe, cycle-safe `ProgramAnalysis.Facts.IsProvenNonNegativeInt32` and direct IR-node `Op.Proj → Op.Call` inspection for `SzArrayNew` bounds (`flippyknife`: **`+13`**, `flipdiving`: **`+5`**, `shortcutrun`: **`+2`**, `Regressed: 0` across all 8 benchmark targets).
+- **Modularized `UnityCompatFixes` (`src/Rewind.Output/UnityCompat/`):**
+  - Split the 3,279-line monolith into 5 focused partial files (`UnityCompatFixes.cs`, `Members.cs`, `UniTask.cs`, `StructsAndVectors.cs`, `ExceptionsAndNative.cs`) with structured per-pass `UnityCompatReport` exported to `unity-compat-report.json`.
+- **Unified One-Click CLI, schema & offline HTML dashboard (`mobwind_kit/`, `mobwind.py`, `scripts/mobwind.py`):**
+  - Single-command `mobwind.py run` with automatic game-assembly classification (`auto_detect.py`), unified `mobwind.report/v1` schema (`mobwind-report.json`), `MOBWIND-REPORT.md`, and self-contained interactive `MOBWIND-DASHBOARD.html`.
+  - Fixed `v39` 36-byte `img_stride` fallback in `scripts/probe-metadata.py`.
+- **Upgraded WPF Material 3 desktop app (`src/Rewind.Gui`) & MCP server (`scripts/mobwind_mcp.py`):**
+  - Added **One-Click** pipeline tab, `--unity-compat` toggle, `.asmdef` toggle, live readiness summary, and **Open Dashboard** button.
+  - Expanded MCP server from 5 → 7 tools (`mobwind_run_pipeline`, `mobwind_read_report`).
+- **New unit tests (all green under `-p:TreatWarningsAsErrors=true`):**
+  - `tests/Rewind.Analysis.AllocateNullGuard.Tests` (8 assertions)
+  - `tests/Rewind.Analysis.SemanticHelpers.Tests` (6 assertions)
+  - `tests/Rewind.Analysis.InterproceduralFacts.Tests` (7 assertions)
 
 ## Zero-Dependency Pre-Unity Gates & MCP Server (`24bc28ec`)
 
