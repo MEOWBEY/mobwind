@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Windows.Data;
 using System.Windows.Threading;
@@ -14,7 +15,7 @@ using Rewind.Gui.Services;
 
 namespace Rewind.Gui.ViewModels;
 
-public enum RewindCommand { Info, Dump, Decompile }
+public enum RewindCommand { UnityPipeline, Info, Dump, Decompile }
 
 public enum LineKind { Plain, Command, Note, Warning, Error, Done }
 
@@ -70,11 +71,14 @@ public sealed partial class DecompileViewModel : ObservableObject
         {
             "info" => RewindCommand.Info,
             "dump" => RewindCommand.Dump,
-            _ => RewindCommand.Decompile,
+            "decompile" => RewindCommand.Decompile,
+            _ => RewindCommand.UnityPipeline,
         };
         _writeSource = settings.WriteSource;
         _stateMachines = settings.StateMachines;
         _sanitizeNames = settings.SanitizeNames;
+        _unityCompat = settings.UnityCompat;
+        _emitAsmdef = settings.EmitAsmdef;
         _verbose = settings.Verbose;
 
         CSharpChoices =
@@ -150,18 +154,21 @@ public sealed partial class DecompileViewModel : ObservableObject
     // ---- What to do
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsInfo), nameof(IsDump), nameof(IsDecompile), nameof(NeedsOutput), nameof(CommandDescription), nameof(CommandLine), nameof(RunLabel))]
+    [NotifyPropertyChangedFor(nameof(IsPipeline), nameof(IsInfo), nameof(IsDump), nameof(IsDecompile), nameof(IsDecompileOrPipeline), nameof(NeedsOutput), nameof(CommandDescription), nameof(CommandLine), nameof(RunLabel))]
     private RewindCommand _command;
 
+    public bool IsPipeline { get => Command == RewindCommand.UnityPipeline; set { if (value) Command = RewindCommand.UnityPipeline; } }
     public bool IsInfo { get => Command == RewindCommand.Info; set { if (value) Command = RewindCommand.Info; } }
     public bool IsDump { get => Command == RewindCommand.Dump; set { if (value) Command = RewindCommand.Dump; } }
     public bool IsDecompile { get => Command == RewindCommand.Decompile; set { if (value) Command = RewindCommand.Decompile; } }
+    public bool IsDecompileOrPipeline => Command is RewindCommand.Decompile or RewindCommand.UnityPipeline;
 
     public bool NeedsOutput => Command != RewindCommand.Info;
 
     /// <summary>What the run button says.</summary>
     public string RunLabel => Command switch
     {
+        RewindCommand.UnityPipeline => "One-Click Recover",
         RewindCommand.Info => "Read info",
         RewindCommand.Dump => "Write dump.cs",
         _ => "Decompile",
@@ -169,9 +176,10 @@ public sealed partial class DecompileViewModel : ObservableObject
 
     public string CommandDescription => Command switch
     {
-        RewindCommand.Info => "Shows what the input is, which Unity version and metadata version it uses, its assemblies, and whether Rewind can read it. Writes nothing.",
+        RewindCommand.UnityPipeline => "Runs the full unified pipeline in one click: metadata preflight, auto game-assembly selection, decompile (--unity-compat), .asmdef generation, Roslyn & runtime-bomb gates, and an interactive HTML dashboard.",
+        RewindCommand.Info => "Shows what the input is, which Unity version and metadata version it uses, its assemblies, and whether mobwind can read it. Writes nothing.",
         RewindCommand.Dump => "Writes dump.cs: every type and member, with addresses and offsets.",
-        _ => "Rebuilds the game's .NET assemblies with the method bodies Rewind recovers, writes C# source, and lists in recovery-report.tsv every method that was not fully recovered.",
+        _ => "Rebuilds the game's .NET assemblies with recovered method bodies, writes C# source, and lists incomplete methods in recovery-report.tsv.",
     };
 
     [ObservableProperty]
@@ -246,6 +254,14 @@ public sealed partial class DecompileViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CommandLine))]
     private bool _sanitizeNames;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CommandLine))]
+    private bool _unityCompat = true;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CommandLine))]
+    private bool _emitAsmdef = true;
 
     public IReadOnlyList<Choice<int>> ThreadChoices { get; }
 
@@ -432,8 +448,25 @@ public sealed partial class DecompileViewModel : ObservableObject
         get
         {
             string input = Input.Trim().Trim('"');
-            return "rewind " + CliRunner.Display(Arguments(input.Length == 0 ? "<game>" : Full(input), Command));
+            string target = input.Length == 0 ? "<game>" : Full(input);
+            if (Command == RewindCommand.UnityPipeline)
+                return "python mobwind.py " + CliRunner.Display(PipelineArguments(target));
+            return "rewind " + CliRunner.Display(Arguments(target, Command));
         }
+    }
+
+    private List<string> PipelineArguments(string input)
+    {
+        var args = new List<string> { "run", input };
+        if (OutputDir.Trim().Length > 0) args.AddRange(["-o", Full(OutputDir.Trim().Trim('"'))]);
+        if (!AllAssemblies)
+            foreach (string name in ChosenAssemblies()) args.AddRange(["--assembly", name]);
+        if (!UnityCompat) args.Add("--no-unity-compat");
+        if (!EmitAsmdef) args.Add("--no-asmdef");
+        if (CSharp.Value is not ("latest" or "9")) args.AddRange(["--csharp", CSharp.Value]);
+        if (Threads.Value > 0) args.AddRange(["--threads", Threads.Value.ToString(CultureInfo.InvariantCulture)]);
+        if (Unity.Trim().Length > 0) args.AddRange(["--unity-version", Unity.Trim()]);
+        return args;
     }
 
     /// <summary>True for a moment after the command was copied: its button shows a check.</summary>
@@ -465,6 +498,7 @@ public sealed partial class DecompileViewModel : ObservableObject
             else if (CSharp.Value != "latest") arguments.AddRange(["--csharp", CSharp.Value]);
             if (StateMachines && WriteSource) arguments.Add("--state-machines");
             if (SanitizeNames && WriteSource) arguments.Add("--sanitize-names");
+            if (UnityCompat && WriteSource) arguments.Add("--unity-compat");
             if (Threads.Value > 0) arguments.AddRange(["--threads", Threads.Value.ToString(CultureInfo.InvariantCulture)]);
             if (Signatures.Trim().Length > 0) arguments.AddRange(["--signatures", Full(Signatures.Trim().Trim('"'))]);
         }
@@ -551,18 +585,15 @@ public sealed partial class DecompileViewModel : ObservableObject
     private bool _canOpenReport;
 
     [ObservableProperty]
+    private bool _canOpenDashboard;
+
+    [ObservableProperty]
     private string _lastOutput = "";
 
     [RelayCommand]
     private async Task Run()
     {
         if (IsRunning) return;
-        string? exe = CliLocator.Find(_s.CliPath);
-        if (exe == null)
-        {
-            _messages.Enqueue("The command-line tool (rewind.exe) was not found. See Settings.");
-            return;
-        }
         if (!InputExists(out string input))
         {
             _messages.Enqueue(Input.Trim().Length == 0 ? "Choose a game first: a folder, an .exe, an APK or IPA, or the IL2CPP binary." : "There is no file or folder at " + input);
@@ -579,18 +610,46 @@ public sealed partial class DecompileViewModel : ObservableObject
             return;
         }
 
+        string exe;
+        List<string> arguments;
+        string displayPrefix;
+        if (Command == RewindCommand.UnityPipeline)
+        {
+            string? py = PipelineLocator.FindPython(_s.PythonPath);
+            string? script = PipelineLocator.FindScript();
+            if (py == null || script == null)
+            {
+                _messages.Enqueue(py == null ? "Python 3 was not found on PATH." : "mobwind.py was not found next to the app.");
+                return;
+            }
+            exe = py;
+            arguments = [script, .. PipelineArguments(input)];
+            displayPrefix = "> python mobwind.py " + CliRunner.Display(PipelineArguments(input));
+        }
+        else
+        {
+            string? cli = CliLocator.Find(_s.CliPath);
+            if (cli == null)
+            {
+                _messages.Enqueue("The command-line tool (rewind.exe) was not found. See Settings.");
+                return;
+            }
+            exe = cli;
+            arguments = Arguments(input, Command);
+            displayPrefix = "> rewind " + CliRunner.Display(arguments);
+        }
+
         Remember(input);
-        List<string> arguments = Arguments(input, Command);
         _runCommand = Command;
         _runOutput = Command == RewindCommand.Info ? "" : Full(OutputDir.Trim().Trim('"'));
-        _runWritesSource = WriteSource;
+        _runWritesSource = WriteSource || Command == RewindCommand.UnityPipeline;
         _target = _content = _bodies = _source = _wrote = _lastError = null;
         _readingAssemblies = false;
         _assembliesSeen.Clear();
         while (_incoming.TryDequeue(out _)) { }
 
         Lines.Clear();
-        Lines.Add(new LogLine("> rewind " + CliRunner.Display(arguments), LineKind.Command));
+        Lines.Add(new LogLine(displayPrefix, LineKind.Command));
         HasOutcome = false;
         Outcome = Outcome.None;
         Phase = "Starting";
@@ -608,7 +667,7 @@ public sealed partial class DecompileViewModel : ObservableObject
         catch (Exception e) when (e is Win32Exception or InvalidOperationException or IOException)
         {
             exit = -1;
-            _incoming.Enqueue(("error: rewind.exe could not be started: " + e.Message, true));
+            _incoming.Enqueue(("error: process could not be started: " + e.Message, true));
         }
         _clock.Stop();
         _flush.Stop();
@@ -625,11 +684,19 @@ public sealed partial class DecompileViewModel : ObservableObject
 
     private void Remember(string input)
     {
-        _s.Command = Command switch { RewindCommand.Info => "info", RewindCommand.Dump => "dump", _ => "decompile" };
+        _s.Command = Command switch
+        {
+            RewindCommand.UnityPipeline => "pipeline",
+            RewindCommand.Info => "info",
+            RewindCommand.Dump => "dump",
+            _ => "decompile",
+        };
         _s.WriteSource = WriteSource;
         _s.CSharp = CSharp.Value;
         _s.StateMachines = StateMachines;
         _s.SanitizeNames = SanitizeNames;
+        _s.UnityCompat = UnityCompat;
+        _s.EmitAsmdef = EmitAsmdef;
         _s.Threads = Threads.Value;
         _s.Verbose = Verbose;
         _s.RecentInputs.RemoveAll(r => string.Equals(r, input, StringComparison.OrdinalIgnoreCase));
@@ -673,7 +740,12 @@ public sealed partial class DecompileViewModel : ObservableObject
         if (text.StartsWith("error:", StringComparison.Ordinal)) _lastError = text[6..].Trim();
         else if (error && text.Trim().Length > 0) _lastError ??= text.Trim();
 
-        if (text.StartsWith("binary:", StringComparison.Ordinal)) Phase = "Reading the game's files";
+        else if (text.StartsWith("==> [", StringComparison.Ordinal))
+        {
+            int end = text.IndexOf(']');
+            if (end > 5) Phase = "Stage: " + text[5..end].Replace('_', ' ');
+        }
+        else if (text.StartsWith("binary:", StringComparison.Ordinal)) Phase = "Reading the game's files";
         else if (text.StartsWith("target:", StringComparison.Ordinal)) _target = text[7..].Trim();
         else if (text.StartsWith("content:", StringComparison.Ordinal))
         {
@@ -707,7 +779,7 @@ public sealed partial class DecompileViewModel : ObservableObject
     {
         string took = Duration(_clock.Elapsed);
         Phase = "";
-        CanOpenOutput = CanOpenSource = CanOpenReport = false;
+        CanOpenOutput = CanOpenSource = CanOpenReport = CanOpenDashboard = false;
         LastOutput = _runOutput;
 
         if (stopped)
@@ -744,6 +816,47 @@ public sealed partial class DecompileViewModel : ObservableObject
     {
         switch (_runCommand)
         {
+            case RewindCommand.UnityPipeline:
+            {
+                string title = $"Unified pipeline finished in {took}";
+                string big = "";
+                var detail = new List<string>();
+                string reportJson = Path.Combine(_runOutput, "mobwind-report.json");
+                if (File.Exists(reportJson))
+                {
+                    try
+                    {
+                        using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(reportJson));
+                        if (doc.RootElement.TryGetProperty("summary", out JsonElement s))
+                        {
+                            double pct = s.TryGetProperty("recovery_pct", out var rp) ? rp.GetDouble() : 0;
+                            long clean = s.TryGetProperty("methods_clean", out var mc) ? mc.GetInt64() : 0;
+                            long withBody = s.TryGetProperty("methods_with_body", out var mb) ? mb.GetInt64() : 0;
+                            string readiness = s.TryGetProperty("readiness", out var rd) ? (rd.GetString() ?? "") : "";
+                            long ce = s.TryGetProperty("compile_errors_total", out var cee) ? cee.GetInt64() : 0;
+                            long bombs = s.TryGetProperty("runtime_bombs_total", out var bt) ? bt.GetInt64() : 0;
+                            long bombsP0 = s.TryGetProperty("runtime_bombs_p0", out var bp) ? bp.GetInt64() : 0;
+                            long p0 = s.TryGetProperty("tiers", out var tr) && tr.TryGetProperty("P0", out var p0e) ? p0e.GetInt64() : 0;
+                            long p1 = s.TryGetProperty("tiers", out var tr2) && tr2.TryGetProperty("P1", out var p1e) ? p1e.GetInt64() : 0;
+                            OutcomePercent = double.NaN;
+                            OutcomePercent = Math.Round(pct, 1);
+                            big = pct.ToString("F1", CultureInfo.CurrentCulture) + "%";
+                            title = $"{readiness.Replace('_', ' ')} — {clean:N0} of {withBody:N0} methods recovered";
+                            detail.Add($"Tiers: P0={p0}, P1={p1} • Roslyn errors: {ce} • Runtime bombs: {bombs} (P0={bombsP0})");
+                        }
+                    }
+                    catch (Exception e) when (e is IOException or JsonException)
+                    {
+                    }
+                }
+                detail.Add($"Done in {took}.");
+                Show(Outcome.Done, PackIconKind.CheckCircleOutline, title, string.Join("\n", detail), big);
+                CanOpenOutput = Directory.Exists(_runOutput);
+                CanOpenSource = Directory.Exists(Path.Combine(_runOutput, "src"));
+                CanOpenReport = File.Exists(Path.Combine(_runOutput, "recovery-report.tsv"));
+                CanOpenDashboard = File.Exists(Path.Combine(_runOutput, "MOBWIND-DASHBOARD.html"));
+                break;
+            }
             case RewindCommand.Info:
                 Show(Outcome.Done, PackIconKind.CheckCircleOutline, "Rewind can read this game",
                     string.Join("\n", new[] { _target, _content }.Where(s => s != null)));
@@ -807,6 +920,9 @@ public sealed partial class DecompileViewModel : ObservableObject
 
     [RelayCommand]
     private void OpenReport() => Shell.OpenFile(Path.Combine(LastOutput, "recovery-report.tsv"));
+
+    [RelayCommand]
+    private void OpenDashboard() => Shell.OpenFile(Path.Combine(LastOutput, "MOBWIND-DASHBOARD.html"));
 
     [RelayCommand]
     private async Task CopyLog()

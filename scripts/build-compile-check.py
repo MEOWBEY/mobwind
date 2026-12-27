@@ -104,18 +104,25 @@ def generate_csproj(
     lang_version: str,
     inject_shims: bool = True,
     exclude_files: list[str] | None = None,
+    ref_paths: list[Path] | None = None,
 ) -> Path:
     exclude_files = exclude_files or []
     proj_dir.mkdir(parents=True, exist_ok=True)
     # Remove any old generated obj/bin so build is clean.
-    dlls = sorted(asm_dir.glob("*.dll"))
+    if ref_paths is None:
+        target_name = assembly.lower() + ".dll"
+        dlls = [d for d in sorted(asm_dir.glob("*.dll")) if d.name.lower() != target_name]
+    else:
+        dlls = ref_paths
     refs = []
-    target_name = assembly.lower() + ".dll"
+    seen_inc: set[str] = set()
     for dll in dlls:
-        if dll.name.lower() == target_name:
+        stem = dll.stem
+        if stem.lower() in seen_inc:
             continue
+        seen_inc.add(stem.lower())
         refs.append(
-            f'    <Reference Include="{escape(dll.stem)}">\n'
+            f'    <Reference Include="{escape(stem)}">\n'
             f'      <HintPath>{escape(str(dll.resolve()))}</HintPath>\n'
             f'      <Private>false</Private>\n'
             f'    </Reference>'
@@ -167,7 +174,7 @@ def write_markdown(path: Path, report: dict) -> None:
     lines = [
         "# Roslyn Compile-Check Report",
         "",
-        f"> Target assembly: **`{report['assembly']}`** (`LangVersion={report['lang_version']}`, `AllowUnsafeBlocks=true`)",
+        f"> Target assembly: **`{report['assembly']}`** (`LangVersion={report['lang_version']}`, `AllowUnsafeBlocks=true`, refs=`{report.get('reference_mode', 'stripped-il2cpp')}`)",
         f"> Source dir: `{report['cs_dir']}`",
         "",
         "## Summary",
@@ -297,6 +304,7 @@ def main() -> int:
     ap.add_argument("--dotnet", help="Path to dotnet executable")
     ap.add_argument("--dotnet-home", help="Optional DOTNET_CLI_HOME override")
     ap.add_argument("--unity-project", help="Compile against a real Unity project's netstandard2.1 + UPM refs via Bee .rsp (catches real-Unity incompatibilities)")
+    ap.add_argument("--unity-editor", default="none", help="Reference profile mode: 'none' (stripped DLLs), 'auto' (detect installed Unity Editor), or Unity Editor root path")
     ap.add_argument("--src-dir", help="Override source directory (default: <out_dir>/src/<assembly>)")
     ap.add_argument("--no-shims", action="store_true", help="Do not inject stripped BCL attribute shims")
     ap.add_argument("--two-pass", action="store_true", help="If syntax/parse errors stop Roslyn early, automatically re-run excluding those files to reveal binding/semantic errors")
@@ -323,6 +331,24 @@ def main() -> int:
         if local_home.is_dir():
             env["DOTNET_CLI_HOME"] = str(local_home)
 
+    # Resolve optional real Unity Editor reference profile (replaces stripped BCL + UnityEngine DLLs).
+    resolved_refs: list[Path] | None = None
+    inject_shims = not args.no_shims
+    reference_mode = "unity-project" if args.unity_project else "stripped-il2cpp"
+    if not args.unity_project and (args.unity_editor or "none").lower() != "none":
+        import sys as _sys
+        _repo = Path(__file__).resolve().parent.parent
+        if str(_repo) not in _sys.path:
+            _sys.path.insert(0, str(_repo))
+        from mobwind_kit.unity_refs import discover_unity_editor, resolve_compile_references
+
+        prof = discover_unity_editor(args.unity_editor)
+        if prof is not None:
+            resolved_refs, auto_shims, reference_mode = resolve_compile_references(asm_dir, args.assembly, prof)
+            inject_shims = auto_shims and not args.no_shims
+        else:
+            print(f"note: no installed Unity Editor found for --unity-editor={args.unity_editor}; falling back to stripped DLLs")
+
     def run_pass(exclude_files: list[str], tag: str) -> tuple[int, str, Path]:
         if args.unity_project:
             return run_unity_csc(
@@ -331,7 +357,7 @@ def main() -> int:
             )
         csproj = generate_csproj(
             proj_dir, cs_dir, asm_dir, args.assembly, args.lang_version,
-            inject_shims=not args.no_shims, exclude_files=exclude_files,
+            inject_shims=inject_shims, exclude_files=exclude_files, ref_paths=resolved_refs,
         )
         subprocess.run(
             [dotnet, "restore", str(csproj), "--source", str(proj_dir)],
@@ -440,7 +466,8 @@ def main() -> int:
         "assembly": args.assembly,
         "cs_dir": str(cs_dir),
         "lang_version": args.lang_version,
-        "shims_injected": not args.no_shims,
+        "reference_mode": reference_mode,
+        "shims_injected": inject_shims,
         "exit_code": exit_code,
         "raw_log": str(raw_log),
         "summary": {

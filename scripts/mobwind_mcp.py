@@ -98,6 +98,51 @@ TOOLS = [
             "required": ["file_path"],
         },
     },
+    {
+        "name": "mobwind_run_pipeline",
+        "description": "Run the unified one-click mobwind recovery pipeline (preflight, decompile, asmdef, diagnostics, quality gates, and interactive HTML dashboard).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "input_path": {"type": "string", "description": "Authorized, unencrypted APK/XAPK/folder/binary"},
+                "out_dir": {"type": "string", "description": "Output workspace directory"},
+                "assemblies": {"type": "array", "items": {"type": "string"}, "description": "Optional assemblies (auto-detected if omitted)"},
+                "unity_compat": {"type": "boolean", "description": "Enable --unity-compat AST rewrites (default true)"},
+                "strict": {"type": "boolean", "description": "Fail non-zero on P0 runtime bombs"},
+            },
+            "required": ["input_path", "out_dir"],
+        },
+    },
+    {
+        "name": "mobwind_read_report",
+        "description": "Read summary KPIs, top root causes, and filtered diagnostics from a unified mobwind-report.json.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "report_path": {"type": "string", "description": "Path to mobwind-report.json or its containing output directory"},
+                "severity": {"type": "string", "description": "Optional filter: P0, P1, P2, P3, INFO"},
+                "layer": {"type": "string", "description": "Optional filter: decompiler, roslyn, runtime_bomb, structural, unity_assets"},
+                "limit": {"type": "integer", "description": "Max diagnostics to return (default 25)"},
+            },
+            "required": ["report_path"],
+        },
+    },
+    {
+        "name": "mobwind_verify_patch",
+        "description": "Machine-verify a proposed C# file patch against Roslyn (with Unity Reference Profile) and the P0 runtime-bomb gate. Automatically rolls back if rejected or apply=false.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "out_dir": {"type": "string", "description": "mobwind output workspace directory"},
+                "rel_path": {"type": "string", "description": "Relative path inside src/<assembly>/"},
+                "patched_content": {"type": "string", "description": "Complete proposed replacement C# source"},
+                "assembly": {"type": "string", "description": "Optional assembly name"},
+                "unity_editor": {"type": "string", "description": "Reference profile mode: 'auto', 'none', or editor root path"},
+                "apply": {"type": "boolean", "description": "Keep patch on disk if accepted (default false)"},
+            },
+            "required": ["out_dir", "rel_path", "patched_content"],
+        },
+    },
 ]
 
 
@@ -183,6 +228,62 @@ def dispatch_tool(name: str, args: dict) -> dict:
         )
         return {"content": [{"type": "text", "text": out}], "isError": out.startswith("ERROR:")}
 
+    if name == "mobwind_run_pipeline":
+        cli = [str(SCRIPTS_DIR.parent / "mobwind.py"), "run", args["input_path"], "-o", args["out_dir"]]
+        for asm in args.get("assemblies") or []:
+            cli += ["--assembly", str(asm)]
+        if args.get("unity_compat") is False:
+            cli.append("--no-unity-compat")
+        if args.get("strict"):
+            cli.append("--strict")
+        proc = subprocess.run([sys.executable, *cli], capture_output=True, text=True, timeout=1800, encoding="utf-8", errors="replace")
+        out = proc.stdout.strip()
+        if proc.stderr.strip():
+            out = f"{out}\n[stderr]\n{proc.stderr.strip()}" if out else proc.stderr.strip()
+        return {"content": [{"type": "text", "text": out[-12000:]}], "isError": proc.returncode != 0}
+
+    if name == "mobwind_read_report":
+        rp = pathlib.Path(args["report_path"])
+        if rp.is_dir():
+            rp = rp / "mobwind-report.json"
+        if not rp.is_file():
+            return {"content": [{"type": "text", "text": f"ERROR: report not found: {rp}"}], "isError": True}
+        data = json.loads(rp.read_text(encoding="utf-8", errors="replace"))
+        diags = data.get("diagnostics") or []
+        if args.get("severity"):
+            sev = str(args["severity"]).upper()
+            diags = [d for d in diags if d.get("severity") == sev]
+        if args.get("layer"):
+            lay = str(args["layer"]).lower()
+            diags = [d for d in diags if d.get("layer") == lay]
+        limit = max(1, min(200, int(args.get("limit", 25))))
+        payload = {
+            "summary": data.get("summary"),
+            "assemblies": data.get("assemblies"),
+            "top_root_causes": (data.get("top_root_causes") or [])[:10],
+            "diagnostics_count": len(diags),
+            "diagnostics": diags[:limit],
+        }
+        return {"content": [{"type": "text", "text": json.dumps(payload, indent=2)}], "isError": False}
+
+    if name == "mobwind_verify_patch":
+        repo = SCRIPTS_DIR.parent
+        if str(repo) not in sys.path:
+            sys.path.insert(0, str(repo))
+        from mobwind_kit.patch_loop import verify_patch
+        try:
+            res = verify_patch(
+                pathlib.Path(args["out_dir"]).resolve(),
+                rel_path=str(args["rel_path"]),
+                patched_content=str(args["patched_content"]),
+                assembly=args.get("assembly") or None,
+                unity_editor=str(args.get("unity_editor") or "auto"),
+                apply=bool(args.get("apply", False)),
+            )
+            return {"content": [{"type": "text", "text": json.dumps(res, indent=2)}], "isError": False}
+        except Exception as exc:
+            return {"content": [{"type": "text", "text": f"ERROR: {exc}"}], "isError": True}
+
     return {"content": [{"type": "text", "text": f"Unknown tool: {name}"}], "isError": True}
 
 
@@ -225,7 +326,7 @@ def main() -> int:
         init = handle_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
         tl = handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         assert init and init["result"]["serverInfo"]["name"] == "mobwind-mcp"
-        assert tl and len(tl["result"]["tools"]) == 5
+        assert tl and len(tl["result"]["tools"]) == 8
         print(f"OK: mobwind-mcp self-test passed ({len(tl['result']['tools'])} tools registered)")
         return 0
 

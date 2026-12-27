@@ -151,7 +151,10 @@ def probe(path: pathlib.Path, name_filter: str | None = None) -> dict:
         tdef_cnt = 0
         for i in range(img_cnt):
             base = img_off + i * img_stride
-            if base + 16 <= len(data):
+            if version >= 39 and img_stride == 36 and base + 12 <= len(data):
+                packed_types = struct.unpack_from("<I", data, base + 8)[0]
+                tdef_cnt += (packed_types >> 16) & 0xFFFF
+            elif base + 16 <= len(data):
                 tdef_cnt += max(struct.unpack_from("<i", data, base + 12)[0], 0)
 
     return {

@@ -23,15 +23,19 @@ public sealed class GuiSettings
     public string? OutputRoot { get; set; }
     /// <summary>A rewind.exe to use instead of the one installed with the app.</summary>
     public string? CliPath { get; set; }
+    /// <summary>A python executable to use for the unified one-click pipeline.</summary>
+    public string? PythonPath { get; set; }
 
     public List<string> RecentInputs { get; set; } = [];
 
     // The choices of the last run.
-    public string Command { get; set; } = "decompile";
+    public string Command { get; set; } = "pipeline";
     public bool WriteSource { get; set; } = true;
-    public string CSharp { get; set; } = "latest";
+    public string CSharp { get; set; } = "9";
     public bool StateMachines { get; set; }
-    public bool SanitizeNames { get; set; }
+    public bool SanitizeNames { get; set; } = true;
+    public bool UnityCompat { get; set; } = true;
+    public bool EmitAsmdef { get; set; } = true;
     public int Threads { get; set; }
     public bool Verbose { get; set; }
 }

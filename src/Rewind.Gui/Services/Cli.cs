@@ -51,6 +51,44 @@ public static class CliLocator
     }
 }
 
+/// <summary>Finds mobwind.py and a Python 3 interpreter for the one-click unified pipeline.</summary>
+public static class PipelineLocator
+{
+    public static string? FindScript()
+    {
+        string beside = Path.Combine(AppContext.BaseDirectory, "mobwind.py");
+        if (File.Exists(beside)) return beside;
+        for (DirectoryInfo? dir = new(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
+        {
+            string candidate = Path.Combine(dir.FullName, "mobwind.py");
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
+    }
+
+    public static string? FindPython(string? chosen)
+    {
+        if (!string.IsNullOrWhiteSpace(chosen))
+            return File.Exists(chosen) ? Path.GetFullPath(chosen) : null;
+        foreach (string exe in new[] { "python.exe", "python3.exe", "py.exe" })
+        {
+            foreach (string entry in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator,
+                         StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                try
+                {
+                    string candidate = Path.Combine(Environment.ExpandEnvironmentVariables(entry.Trim('"')), exe);
+                    if (File.Exists(candidate)) return candidate;
+                }
+                catch (ArgumentException)
+                {
+                }
+            }
+        }
+        return null;
+    }
+}
+
 /// <summary>Runs rewind.exe and hands over each line it prints.</summary>
 public static class CliRunner
 {

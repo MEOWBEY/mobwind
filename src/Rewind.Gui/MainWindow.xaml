@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:materialDesign="http://materialdesigninxaml.net/winfx/xaml/themes"
         xmlns:views="clr-namespace:Rewind.Gui.Views"
-        Title="Rewind"
+        Title="mobwind"
         Width="1320" Height="880" MinWidth="980" MinHeight="640"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource M3.PageBrush}"

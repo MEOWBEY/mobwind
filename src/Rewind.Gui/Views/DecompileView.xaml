@@ -91,7 +91,8 @@
         <Border Style="{StaticResource M3.Card}">
           <StackPanel>
             <UniformGrid Rows="1">
-              <RadioButton Style="{StaticResource M3.SegmentFirst}" GroupName="command" IsChecked="{Binding IsDecompile}" Content="Decompile" />
+              <RadioButton Style="{StaticResource M3.SegmentFirst}" GroupName="command" IsChecked="{Binding IsPipeline}" Content="One-Click" />
+              <RadioButton Style="{StaticResource M3.Segment}" GroupName="command" IsChecked="{Binding IsDecompile}" Content="Decompile" />
               <RadioButton Style="{StaticResource M3.Segment}" GroupName="command" IsChecked="{Binding IsDump}" Content="dump.cs" />
               <RadioButton Style="{StaticResource M3.SegmentLast}" GroupName="command" IsChecked="{Binding IsInfo}" Content="Info" />
             </UniformGrid>
@@ -113,9 +114,29 @@
         </Border>
 
         <!-- Options -->
-        <StackPanel Visibility="{Binding IsDecompile, Converter={StaticResource Visible}}">
+        <StackPanel Visibility="{Binding IsDecompileOrPipeline, Converter={StaticResource Visible}}">
           <TextBlock Text="Options" Style="{StaticResource M3.GroupLabel}" />
           <local:ListGroup>
+            <Border Style="{StaticResource M3.Row}">
+              <DockPanel>
+                <ToggleButton DockPanel.Dock="Right" Style="{StaticResource M3.Switch}" IsChecked="{Binding UnityCompat}" AutomationProperties.Name="Unity compatibility rewrites" Margin="16,0,0,0" />
+                <materialDesign:PackIcon DockPanel.Dock="Left" Kind="WrenchOutline" Style="{StaticResource M3.RowIcon}" />
+                <StackPanel VerticalAlignment="Center">
+                  <TextBlock Text="Unity compatibility (--unity-compat)" Style="{StaticResource M3.BodyLarge}" />
+                  <TextBlock Text="Normalizes IL2CPP/BCL/UniTask idioms for Unity compilation" Style="{StaticResource M3.Supporting}" />
+                </StackPanel>
+              </DockPanel>
+            </Border>
+            <Border Style="{StaticResource M3.Row}" Visibility="{Binding IsPipeline, Converter={StaticResource Visible}}">
+              <DockPanel>
+                <ToggleButton DockPanel.Dock="Right" Style="{StaticResource M3.Switch}" IsChecked="{Binding EmitAsmdef}" AutomationProperties.Name="Emit asmdef files" Margin="16,0,0,0" />
+                <materialDesign:PackIcon DockPanel.Dock="Left" Kind="FileCodeOutline" Style="{StaticResource M3.RowIcon}" />
+                <StackPanel VerticalAlignment="Center">
+                  <TextBlock Text="Emit .asmdef files" Style="{StaticResource M3.BodyLarge}" />
+                  <TextBlock Text="Generate Unity assembly definitions with allowUnsafeCode=true" Style="{StaticResource M3.Supporting}" />
+                </StackPanel>
+              </DockPanel>
+            </Border>
             <Border Style="{StaticResource M3.Row}">
               <DockPanel>
                 <ToggleButton DockPanel.Dock="Right" Style="{StaticResource M3.Switch}" IsChecked="{Binding WriteSource}" AutomationProperties.Name="Write C# source" Margin="16,0,0,0" />
@@ -431,6 +452,13 @@
             </StackPanel>
           </DockPanel>
           <WrapPanel Margin="44,16,0,0">
+            <Button Style="{StaticResource M3.FilledButton}" Command="{Binding OpenDashboardCommand}" AutomationProperties.Name="Open HTML dashboard" Margin="0,0,8,0" Padding="16,0,24,0"
+                    Visibility="{Binding CanOpenDashboard, Converter={StaticResource Visible}}">
+              <StackPanel Orientation="Horizontal">
+                <materialDesign:PackIcon Kind="ViewDashboardOutline" Style="{StaticResource M3.Icon}" />
+                <TextBlock Text="Open Dashboard" />
+              </StackPanel>
+            </Button>
             <Button Style="{StaticResource M3.FilledButton}" Command="{Binding OpenOutputCommand}" AutomationProperties.Name="Open the output" Margin="0,0,8,0" Padding="16,0,24,0"
                     Visibility="{Binding CanOpenOutput, Converter={StaticResource Visible}}">
               <StackPanel Orientation="Horizontal">
