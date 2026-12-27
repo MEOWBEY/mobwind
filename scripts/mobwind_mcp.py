@@ -143,6 +143,61 @@ TOOLS = [
             "required": ["out_dir", "rel_path", "patched_content"],
         },
     },
+    {
+        "name": "mobwind_roslyn_fix",
+        "description": "Run the in-memory SemanticModel-driven Rewind.RoslynFixer (CS0619, CS0122, CS0165, CS0266, CS0104) against real Unity references.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "out_dir": {"type": "string", "description": "mobwind output workspace directory"},
+                "assembly": {"type": "string", "description": "Optional assembly name"},
+                "unity_editor": {"type": "string", "description": "Reference profile mode: 'auto', 'none', or editor root path"},
+                "max_passes": {"type": "integer", "description": "Max fixed-point passes (default 4)"},
+                "dry_run": {"type": "boolean", "description": "Report fixes without modifying files"},
+            },
+            "required": ["out_dir"],
+        },
+    },
+    {
+        "name": "mobwind_fingerprint",
+        "description": "Detect UPM packages and Asset Store SDKs, suggest skippable library assemblies, and build suggested-manifest.json.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "input_path": {"type": "string", "description": "APK, extracted folder, global-metadata.dat, or mobwind output dir"},
+                "out_dir": {"type": "string", "description": "Optional directory to write fingerprint-report.json and suggested-manifest.json"},
+            },
+            "required": ["input_path"],
+        },
+    },
+    {
+        "name": "mobwind_reachability",
+        "description": "Compute scene-to-script BFS reachability graph and rank compile errors in active vs unreachable (dead) files.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "out_dir": {"type": "string", "description": "mobwind output workspace directory"},
+                "assembly": {"type": "string", "description": "Optional assembly name"},
+                "assetripper_export": {"type": "string", "description": "Optional AssetRipper export directory"},
+            },
+            "required": ["out_dir"],
+        },
+    },
+    {
+        "name": "mobwind_export_project",
+        "description": "Generate a ready-to-open Unity project skeleton (ProjectVersion.txt, Packages/manifest.json, Assets/Scripts, MobwindStatusWindow.cs).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "out_dir": {"type": "string", "description": "mobwind output workspace directory"},
+                "dest_dir": {"type": "string", "description": "Destination Unity project directory"},
+                "input_path": {"type": "string", "description": "Optional original APK/folder for Unity version & UPM detection"},
+                "assetripper_export": {"type": "string", "description": "Optional AssetRipper export for UnityEvent callback check"},
+                "unity_version": {"type": "string", "description": "Optional explicit Unity version override"},
+            },
+            "required": ["out_dir", "dest_dir"],
+        },
+    },
 ]
 
 
@@ -284,6 +339,46 @@ def dispatch_tool(name: str, args: dict) -> dict:
         except Exception as exc:
             return {"content": [{"type": "text", "text": f"ERROR: {exc}"}], "isError": True}
 
+    if name in ("mobwind_roslyn_fix", "mobwind_fingerprint", "mobwind_reachability", "mobwind_export_project"):
+        repo = SCRIPTS_DIR.parent
+        if str(repo) not in sys.path:
+            sys.path.insert(0, str(repo))
+        try:
+            if name == "mobwind_roslyn_fix":
+                from mobwind_kit.roslyn_fixer import run_roslyn_fixer
+                res = run_roslyn_fixer(
+                    pathlib.Path(args["out_dir"]).resolve(),
+                    assembly=args.get("assembly") or None,
+                    unity_editor=str(args.get("unity_editor") or "auto"),
+                    max_passes=int(args.get("max_passes", 4)),
+                    dry_run=bool(args.get("dry_run", False)),
+                )
+            elif name == "mobwind_fingerprint":
+                from mobwind_kit.fingerprints import fingerprint_input
+                res = fingerprint_input(
+                    pathlib.Path(args["input_path"]).resolve(),
+                    out_dir=pathlib.Path(args["out_dir"]).resolve() if args.get("out_dir") else None,
+                )
+            elif name == "mobwind_reachability":
+                from mobwind_kit.reachability import analyze_reachability
+                res = analyze_reachability(
+                    pathlib.Path(args["out_dir"]).resolve(),
+                    assembly=args.get("assembly") or None,
+                    assetripper_export=str(args.get("assetripper_export") or ""),
+                )
+            else:
+                from mobwind_kit.unity_skeleton import export_unity_project
+                res = export_unity_project(
+                    pathlib.Path(args["out_dir"]).resolve(),
+                    pathlib.Path(args["dest_dir"]).resolve(),
+                    input_path=pathlib.Path(args["input_path"]).resolve() if args.get("input_path") else None,
+                    assetripper_export=pathlib.Path(args["assetripper_export"]).resolve() if args.get("assetripper_export") else None,
+                    unity_version=str(args.get("unity_version") or ""),
+                )
+            return {"content": [{"type": "text", "text": json.dumps(res, indent=2, ensure_ascii=False)}], "isError": False}
+        except Exception as exc:
+            return {"content": [{"type": "text", "text": f"ERROR: {exc}"}], "isError": True}
+
     return {"content": [{"type": "text", "text": f"Unknown tool: {name}"}], "isError": True}
 
 
@@ -326,7 +421,7 @@ def main() -> int:
         init = handle_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
         tl = handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         assert init and init["result"]["serverInfo"]["name"] == "mobwind-mcp"
-        assert tl and len(tl["result"]["tools"]) == 8
+        assert tl and len(tl["result"]["tools"]) == 12
         print(f"OK: mobwind-mcp self-test passed ({len(tl['result']['tools'])} tools registered)")
         return 0
 

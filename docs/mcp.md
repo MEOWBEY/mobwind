@@ -21,7 +21,7 @@ python mobwind.py mcp --self-test
 }
 ```
 
-## Tools (8)
+## Tools (12)
 
 | Tool | Description | Required Args |
 |---|---|---|
@@ -33,5 +33,9 @@ python mobwind.py mcp --self-test
 | `mobwind_run_pipeline` | Runs `mobwind.py run` producing diagnostics, quality gates, `mobwind-report.json`, and `MOBWIND-DASHBOARD.html` | `input_path`, `out_dir` |
 | `mobwind_read_report` | Queries KPIs, top root causes, and filtered diagnostics (`severity`, `layer`, `limit`) from `mobwind-report.json` | `report_path` |
 | `mobwind_verify_patch` | Machine-verifies a proposed `.cs` patch against Roslyn (Unity Reference Profile) and the P0 bomb gate, auto-rolling back if rejected | `out_dir`, `rel_path`, `patched_content` |
+| `mobwind_roslyn_fix` | Runs the in-memory `SemanticModel`-driven `Rewind.RoslynFixer` (`CS0619`, `CS0122`, `CS0165`, `CS0266`, `CS0104`) against Unity references | `out_dir` |
+| `mobwind_fingerprint` | Detects UPM packages/SDKs, skippable library assemblies, and writes `suggested-manifest.json` | `input_path` |
+| `mobwind_reachability` | Computes scene-to-script BFS reachability ranking errors in active vs unreachable files | `out_dir` |
+| `mobwind_export_project` | Generates a ready-to-open Unity project skeleton (`ProjectVersion.txt`, `Packages/manifest.json`, `Assets/Scripts`, `MobwindStatusWindow.cs`) | `out_dir`, `dest_dir` |
 
 Handles UTF-8 BOM on Windows PowerShell pipes and returns structured `isError` responses without crashing on malformed input.

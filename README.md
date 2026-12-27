@@ -14,10 +14,10 @@
 ## Features
 
 - **High ARM64 & Unity 6 recovery:** Recovers 97.7%–100% of method bodies across tested Android ARM64 builds (`v29–v39`).
-- **One-click CLI & offline dashboard:** `mobwind.py run` handles metadata preflight, assembly auto-selection, decompilation, `.asmdef` generation, diagnostics, quality gates, and renders `MOBWIND-DASHBOARD.html`.
+- **One-click CLI & offline dashboard:** `mobwind.py run` handles metadata preflight, assembly auto-selection, UPM/SDK fingerprinting, decompilation, `.asmdef` generation, in-memory Roslyn auto-fixing (`Rewind.RoslynFixer`), reachability ranking, quality gates, and renders `MOBWIND-DASHBOARD.html`.
 - **Desktop GUI (`Rewind.Gui`):** Windows Material 3 app with a One-Click workflow tab, `--unity-compat` toggle, readiness summary, and dashboard launcher.
-- **Unity-ready C# 9 export (`--unity-compat`):** Opt-in AST normalizations that rewrite common IL2CPP-internal BCL, UniTask, and Unity shapes into public `netstandard2.1` APIs without altering default-mode output.
-- **Zero-dependency quality gates & MCP server:** Stdlib-only Python scanners plus a 7-tool stdio MCP server for AI coding agents.
+- **Unity-ready C# 9 export (`--unity-compat` + `Rewind.RoslynFixer`):** Opt-in AST/IL normalizations plus a `SemanticModel`-driven fixed-point fixer verified against real Unity Editor references (`--unity-editor auto`) and a 15-case semantic round-trip oracle (`mobwind.py oracle`).
+- **Zero-dependency quality gates & 12-tool MCP server:** Stdlib-only Python scanners, Unity project skeleton export (`export-project`), verified patch loop (`patch verify`), and a 12-tool stdio MCP server for AI coding agents.
 
 ## Quick Start
 
@@ -63,7 +63,7 @@ python mobwind.py probe <apk-or-folder>
 |---|---|
 | [Usage Guide](docs/usage.md) | Installation, unified CLI, GUI, low-level `rewind` flags, and scripts |
 | [Unity Recovery](docs/unity-recovery.md) | End-to-end AssetRipper repair, triage (`P0–P3`), QA, and Android IL2CPP builds |
-| [MCP Server](docs/mcp.md) | Connecting `mobwind`'s 7-tool stdio MCP server to AI agents |
+| [MCP Server](docs/mcp.md) | Connecting `mobwind`'s 12-tool stdio MCP server to AI agents |
 | [Architecture](docs/architecture.md) | Compiler pipeline, verification suite, benchmarks, and roadmap |
 | [Changelog](CHANGELOG.md) | Release and engineering history |
 

@@ -92,6 +92,7 @@ def build_unified_report(
             }
     gap_bundle = _read_json(out_dir / "gap-bundle.json") or {}
     reach = _read_json(out_dir / "reachability-report.json") or {}
+    fixer = _read_json(out_dir / "roslyn-fixer-report.json") or {}
 
     # 1. Per-assembly recovery counts from recovery-evidence.jsonl
     asm_stats: dict[str, dict] = {}
@@ -453,11 +454,18 @@ def build_unified_report(
             "total_source_files": (reach.get("summary") or {}).get("total_files") if isinstance(reach, dict) else None,
             "reachable_compile_errors": (reach.get("summary") or {}).get("reachable_compile_errors") if isinstance(reach, dict) else None,
             "reference_mode": cc.get("reference_mode", "stripped-il2cpp") if isinstance(cc, dict) else "stripped-il2cpp",
+            "roslyn_fixer_fixes": int(fixer.get("total_fixes") or 0) if isinstance(fixer, dict) else 0,
         },
         "assemblies": sorted(asm_stats.values(), key=lambda a: (-a["with_body"], a["name"])),
         "top_root_causes": top_root_causes,
         "unity_compat": ucompat if isinstance(ucompat, dict) else {},
         "reachability": reach.get("summary") if isinstance(reach, dict) and reach.get("summary") else {},
+        "roslyn_fixer": {
+            "before_errors": fixer.get("before_errors"),
+            "after_errors": fixer.get("after_errors"),
+            "total_fixes": fixer.get("total_fixes"),
+            "fixes_by_rule": fixer.get("fixes_by_rule"),
+        } if isinstance(fixer, dict) and fixer else {},
         "diagnostics": diagnostics,
         "diagnostics_truncated": len(diagnostics) >= max_diagnostics,
         "stages": stages or [],

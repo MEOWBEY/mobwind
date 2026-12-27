@@ -70,17 +70,6 @@ public sealed class MobwindStatusWindow : EditorWindow
 #endif
 '''
 
-PROJECT_SETTINGS_MIN = """%YAML 1.1
-%TAG !u! tag:unity3d.com,2011:
---- !u!129 &1
-PlayerSettings:
-  m_ObjectHideFlags: 0
-  serializedVersion: 26
-  productName: MobwindRecovered
-  companyName: DefaultCompany
-  allowUnsafeCode: 1
-"""
-
 
 def detect_unity_version(input_path: pathlib.Path | None, explicit: str = "") -> str:
     """Sniff the Unity Editor version string from globalgamemanagers or APK metadata."""
@@ -167,9 +156,9 @@ def export_unity_project(
     for d in (ps_dir, pkg_dir, scripts_dest, editor_dest):
         d.mkdir(parents=True, exist_ok=True)
 
-    # 1. ProjectVersion.txt + ProjectSettings.asset
+    # 1. ProjectVersion.txt (let Unity generate a full valid ProjectSettings.asset on first open;
+    #    .asmdef files already provide allowUnsafeCode: true).
     (ps_dir / "ProjectVersion.txt").write_text(f"m_EditorVersion: {ver}\n", encoding="utf-8")
-    (ps_dir / "ProjectSettings.asset").write_text(PROJECT_SETTINGS_MIN, encoding="utf-8")
 
     # 2. Packages/manifest.json from fingerprints
     fp_source = input_path if (input_path and input_path.exists()) else out_dir

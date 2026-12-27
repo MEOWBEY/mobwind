@@ -4,9 +4,10 @@
 
 1. **`Rewind.Core`** — Parses IL2CPP metadata (`v24–v39`), ELF/PE binaries, unwind tables, and runtime helper signatures. `NativeImage` provides lock-free O(log N) prefix-max-end overlap lookup for function ranges.
 2. **`Rewind.Analysis`** — Lifts x64 and ARM64 native code to SSA IR, reconstructs structured exception handling, eliminates dead runtime guards, folds constructors and value-struct allocations, matches semantic ARM64 runtime helpers, and propagates bounded interprocedural facts and cross-function copy proofs in a deterministic fixed-point retry pass.
-3. **`Rewind.Output`** — Emits rebuilt `.NET` assemblies (`assemblies/`) and C# 9 source (`src/`) with post-decompilation AST cleanup. Opt-in Unity compatibility rewrites live in `src/Rewind.Output/UnityCompat/` as focused partial classes emitting per-assembly `unity-compat-report.json`.
-4. **`mobwind_kit/` & `mobwind.py`** — Orchestrates metadata preflight, assembly classification (`auto_detect.py`), decompilation, `.asmdef` generation, diagnostics, quality gates, `mobwind.report/v1` JSON schema, Markdown reports, and the offline zero-CDN HTML dashboard.
-5. **`Rewind.Gui`** — Windows WPF Material 3 frontend wrapping `mobwind.py run` with live summary display and dashboard launching.
+3. **`Rewind.Output`** — Emits rebuilt `.NET` assemblies (`assemblies/`) and C# 9 source (`src/`) with post-decompilation AST cleanup. Opt-in Unity compatibility rewrites live in `src/Rewind.Output/UnityCompat/` as focused partial classes emitting per-assembly `unity-compat-report.json`, plus cross-type inlined private member promotion inside `Decompiler.cs`.
+4. **`Rewind.RoslynFixer`** — In-memory `Microsoft.CodeAnalysis.CSharp` fixed-point fixer using a real `SemanticModel` against unstripped Unity references (`CS0619`, `CS0122`, `CS0165`, `CS0266`, `CS0104`) with per-pass regression guards.
+5. **`mobwind_kit/` & `mobwind.py`** — Orchestrates metadata preflight, assembly classification (`auto_detect.py`), SDK/UPM/ARM64 helper fingerprinting (`fingerprints.py`), Unity Editor reference resolution (`unity_refs.py`), Roslyn auto-fixing (`roslyn_fixer.py`), scene-to-script reachability (`reachability.py`), verified final-mile patching (`patch_loop.py`), Unity project skeleton export (`unity_skeleton.py`), semantic round-trip oracle (`oracle.py` + `tests/Rewind.SemanticOracle/`), `mobwind.report/v1` JSON schema, Markdown reports, and the offline zero-CDN HTML dashboard.
+6. **`Rewind.Gui`** — Windows WPF Material 3 frontend wrapping `mobwind.py run` with live summary display and dashboard launching.
 
 ## Verification & Benchmarking
 

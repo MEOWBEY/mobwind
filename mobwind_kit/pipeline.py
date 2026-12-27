@@ -12,6 +12,7 @@ import time
 import zipfile
 
 from .auto_detect import detect_game_assemblies, probe_metadata
+from .fingerprints import fingerprint_input
 from .reachability import analyze_reachability
 from .report_render import render_html_dashboard, render_markdown
 from .report_schema import build_unified_report
@@ -94,6 +95,7 @@ def run_pipeline(
     unity_version: str = "",
     unity_project: str = "",
     unity_editor: str = "auto",
+    auto_fix: bool = True,
     assetripper: str = "",
     assetripper_export: str = "",
     catalog_bin: str = "",
@@ -175,6 +177,49 @@ def run_pipeline(
         except Exception as exc:
             print(f"warning: asmdef generation failed: {exc}", flush=True)
             stages.append({"name": "asmdef", "status": "warning", "exit_code": 1, "duration_s": round(time.monotonic() - t0, 2)})
+
+    # Stage 3b: SDK/UPM Fingerprint & Auto-Manifest
+    t0 = time.monotonic()
+    print("\n==> [fingerprint]", flush=True)
+    try:
+        fp_src = input_path if input_path.exists() else out_dir
+        fp_rep = fingerprint_input(fp_src, out_dir=out_dir)
+        print(
+            f"fingerprint: {len(fp_rep['upm_packages'])} UPM package(s), {len(fp_rep['detected_sdks'])} SDK(s), "
+            f"{fp_rep['skip_decompile_count']} skippable library assemblies",
+            flush=True,
+        )
+        stages.append({"name": "fingerprint", "status": "ok", "exit_code": 0, "duration_s": round(time.monotonic() - t0, 2)})
+    except Exception as exc:
+        print(f"warning: fingerprint failed: {exc}", flush=True)
+        stages.append({"name": "fingerprint", "status": "warning", "exit_code": 1, "duration_s": round(time.monotonic() - t0, 2)})
+
+    # Stage 3c: SemanticModel-driven Roslyn Fixed-Point Auto-Fixer
+    if auto_fix and primary and (src_dir / primary).is_dir() and (out_dir / "assemblies").is_dir():
+        t0 = time.monotonic()
+        print("\n==> [roslyn_fixer]", flush=True)
+        try:
+            from .roslyn_fixer import find_fixer_dll, run_roslyn_fixer
+            find_fixer_dll()
+            fx_rep = run_roslyn_fixer(
+                out_dir,
+                assembly=primary,
+                unity_editor=unity_editor,
+                dotnet=dn_exe,
+                dotnet_home=env.get("DOTNET_CLI_HOME") or None,
+            )
+            print(
+                f"roslyn_fixer: {fx_rep.get('before_errors', 0)} -> {fx_rep.get('after_errors', 0)} error(s) "
+                f"| {fx_rep.get('total_fixes', 0)} fix(es)",
+                flush=True,
+            )
+            stages.append({"name": "roslyn_fixer", "status": "ok", "exit_code": 0, "duration_s": round(time.monotonic() - t0, 2)})
+        except FileNotFoundError:
+            print("note: rewind-fixer.dll not built; skipping auto-fix", flush=True)
+            stages.append({"name": "roslyn_fixer", "status": "skipped", "exit_code": 0, "duration_s": round(time.monotonic() - t0, 2)})
+        except Exception as exc:
+            print(f"warning: roslyn_fixer failed: {exc}", flush=True)
+            stages.append({"name": "roslyn_fixer", "status": "warning", "exit_code": 1, "duration_s": round(time.monotonic() - t0, 2)})
 
     # Stage 4: Diagnostics (gap bundle, recovery map, compile check, p0 briefs, unity guide)
     so_path = _find_arm64_so(input_path, out_dir)

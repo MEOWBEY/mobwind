@@ -35,6 +35,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         unity_version=args.unity_version,
         unity_project=args.unity_project,
         unity_editor=args.unity_editor,
+        auto_fix=not args.no_auto_fix,
         assetripper=args.assetripper,
         assetripper_export=args.assetripper_export,
         catalog_bin=args.catalog_bin,
@@ -254,6 +255,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--unity-version", default="")
     p_run.add_argument("--unity-project", default="")
     p_run.add_argument("--unity-editor", default="auto", help="Reference profile: 'auto' (default), 'none', or Unity Editor root path")
+    p_run.add_argument("--no-auto-fix", action="store_true", help="Skip automatic Rewind.RoslynFixer pass")
     p_run.add_argument("--assetripper", default="")
     p_run.add_argument("--assetripper-export", default="")
     p_run.add_argument("--catalog-bin", default="")

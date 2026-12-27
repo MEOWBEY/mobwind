@@ -192,7 +192,8 @@ internal sealed class RoslynFixerEngine
                             .OfType<VariableDeclaratorSyntax>()
                             .FirstOrDefault(v => v.Identifier.ValueText == localName &&
                                                  v.Initializer == null &&
-                                                 v.Parent is VariableDeclarationSyntax);
+                                                 v.Parent is VariableDeclarationSyntax vds &&
+                                                 vds.Type is not RefTypeSyntax);
                         if (decl != null && initializedLocals.Add((tree, decl.Span)))
                         {
                             var replacement = decl.WithInitializer(
@@ -208,13 +209,17 @@ internal sealed class RoslynFixerEngine
                         var model = GetModel(tree);
                         ExpressionSyntax? expr = node as ExpressionSyntax ?? node.Ancestors().OfType<ExpressionSyntax>().FirstOrDefault();
                         if (expr == null) break;
-                        // Avoid wrapping an entire assignment statement or declarator.
-                        if (expr is AssignmentExpressionSyntax) break;
+                        // Avoid wrapping assignments, lambdas, throws, defaults, or null literals.
+                        if (expr is AssignmentExpressionSyntax
+                            or AnonymousFunctionExpressionSyntax
+                            or ThrowExpressionSyntax
+                            or DefaultExpressionSyntax
+                            or CastExpressionSyntax) break;
+                        if (expr is LiteralExpressionSyntax lit && lit.IsKind(SyntaxKind.NullLiteralExpression)) break;
                         var typeInfo = model.GetTypeInfo(expr);
                         var targetType = typeInfo.ConvertedType;
                         if (targetType == null || targetType.TypeKind == TypeKind.Error) break;
                         if (targetType.SpecialType == SpecialType.System_Void) break;
-                        if (expr is CastExpressionSyntax) break;
                         string typeName = targetType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
                         if (typeName.Contains('<') && typeName.Contains('?')) break;
                         string castText = $"({typeName})({expr.ToFullString().Trim()})";

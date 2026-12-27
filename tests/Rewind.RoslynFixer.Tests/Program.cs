@@ -110,4 +110,44 @@ void Check(string name, bool cond, string detail = "")
     Check("CS0104 qualified UnityEngine.Debug", updatedAmb.Contains("global::UnityEngine.Debug", StringComparison.Ordinal), updatedAmb);
 }
 
+// 6. Negative regression: ref local must NOT receive `= default` on CS0165.
+{
+    var files = new List<(string, string)>
+    {
+        ("RefLocal.cs", """
+            public class RefLocal {
+                public int Read(ref int slot, bool flag) {
+                    ref int r = ref slot;
+                    int x;
+                    if (flag) x = r;
+                    return x;
+                }
+            }
+            """),
+    };
+    var rep = engine.Run(files, refs);
+    string updated = engine.FinalTrees.First(t => t.FilePath == "RefLocal.cs").GetText().ToString();
+    Check("CS0165 ref local not given = default", !updated.Contains("ref int r = default", StringComparison.Ordinal), updated);
+    Check("CS0165 value local still initialized", rep.AfterErrors == 0, $"after={rep.AfterErrors}\n{updated}");
+}
+
+// 7. Negative regression: CS0165 skips uninitialized ref local declaration safely.
+{
+    var files = new List<(string, string)>
+    {
+        ("RefUninit.cs", """
+            public class RefUninit {
+                public int Read(ref int slot, bool flag) {
+                    ref int r;
+                    if (flag) r = ref slot;
+                    return r;
+                }
+            }
+            """),
+    };
+    var rep = engine.Run(files, refs);
+    string updated = engine.FinalTrees.First(t => t.FilePath == "RefUninit.cs").GetText().ToString();
+    Check("CS0165 bare ref local skipped safely", !updated.Contains("= default", StringComparison.Ordinal), updated);
+}
+
 Console.WriteLine($"ALL {passed} ROSLYN FIXER ASSERTIONS PASSED.");

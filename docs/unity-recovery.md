@@ -20,7 +20,12 @@ Run the one-click pipeline on the APK or extracted build folder:
 python mobwind.py run <apk-or-folder> -o <out-dir> --open-dashboard
 ```
 
-Override auto-selected game assemblies with `--assembly <Name>` or `--all-assemblies`. Outputs include `mobwind-report.json`, `MOBWIND-REPORT.md`, `MOBWIND-DASHBOARD.html`, `RECOVERY-MAP.md`, `COMPILE-CHECK.md`, `GAP-SUMMARY.md`, `UNITY-IMPORT-GUIDE.md`, and `p0-briefs.md`.
+Override auto-selected game assemblies with `--assembly <Name>` or `--all-assemblies`. `mobwind.py run` automatically runs:
+- UPM/SDK fingerprinting (`fingerprint-report.json`, `suggested-manifest.json`),
+- in-memory `Rewind.RoslynFixer` auto-repair against an installed Unity Editor (`--unity-editor auto`, disable with `--no-auto-fix`),
+- two-pass Roslyn compile-check, scene-to-script reachability (`REACHABILITY.md`), and quality gates.
+
+Use `python mobwind.py export-project <out-dir> --dest <UnityProj> --input <apk>` to create a ready-to-open Unity project skeleton (`ProjectVersion.txt`, `Packages/manifest.json`, `Assets/Scripts/`, and `Assets/Editor/MobwindStatusWindow.cs`). Use `python mobwind.py patch plan <out-dir>` and `patch verify` for any remaining final-mile errors.
 
 ### Reading `RECOVERY-MAP.md` (`P0–P3`)
 
