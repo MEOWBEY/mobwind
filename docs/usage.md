@@ -34,6 +34,9 @@ Run from the repository root with `python mobwind.py <command>` (or `mobwind <co
 | `reachability <out>` | Scene-to-script BFS reachability graph ranking active vs dead-code errors (`REACHABILITY.md`) | `python mobwind.py reachability out --assembly Assembly-CSharp` |
 | `patch plan <out>` | Build compact micro-context queue for remaining error files (`patches/PATCH-QUEUE.md`) | `python mobwind.py patch plan out` |
 | `patch verify <out>` | Machine-verify a proposed `.cs` patch with Roslyn + P0 bomb gate (auto-rollback unless accepted + `--apply`) | `python mobwind.py patch verify out --file Ball.cs --patch Ball.fixed.cs --apply` |
+| `fix <out>` | Run in-memory Roslyn `SemanticModel` fixed-point fixer (`CS0619`, `CS0122`, `CS0165`, `CS0266`, `CS0104`) | `python mobwind.py fix out --unity-editor auto` |
+| `fingerprint <input>` | Detect UPM packages & SDKs, generate `suggested-manifest.json`, and learn/match ARM64 helper hashes | `python mobwind.py fingerprint game.apk -o out` |
+| `export-project <out>` | Generate a ready-to-open Unity project skeleton (`ProjectSettings/`, `Packages/manifest.json`, `MobwindStatusWindow.cs`) | `python mobwind.py export-project out --dest ./UnityProj` |
 | `oracle` | Run semantic round-trip oracle (`OracleCorpus.dll` → decompile → recompile → compare behavior) | `python mobwind.py oracle` |
 | `bench --compare <a> <b>` | Compare two recovery runs (`Regressed: 0` gate) | `python mobwind.py bench --compare baseline after` |
 | `mcp [--self-test]` | Launch the local stdio MCP server (see [MCP Server](mcp.md)) | `python mobwind.py mcp --self-test` |

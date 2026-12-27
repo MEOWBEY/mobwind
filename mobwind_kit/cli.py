@@ -10,12 +10,15 @@ import sys
 import webbrowser
 
 from .auto_detect import probe_metadata
+from .fingerprints import DEFAULT_DB_PATH, fingerprint_input, learn_helper_fingerprints, match_helper_fingerprints
 from .oracle import run_semantic_oracle
 from .patch_loop import build_patch_queue, verify_patch
 from .pipeline import repo_root, run_pipeline
 from .reachability import analyze_reachability
 from .report_render import render_html_dashboard, render_markdown
 from .report_schema import build_unified_report
+from .roslyn_fixer import run_roslyn_fixer
+from .unity_skeleton import export_unity_project
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
@@ -155,6 +158,63 @@ def _cmd_patch(args: argparse.Namespace) -> int:
     return 2
 
 
+def _cmd_fix(args: argparse.Namespace) -> int:
+    out_dir = pathlib.Path(args.out_dir).resolve()
+    rep = run_roslyn_fixer(
+        out_dir,
+        assembly=args.assembly or None,
+        unity_editor=args.unity_editor,
+        max_passes=args.max_passes,
+        dry_run=args.dry_run,
+    )
+    print(f"wrote {out_dir / 'roslyn-fixer-report.json'}")
+    return 0 if rep.get("after_errors", 1) == 0 else 0
+
+
+def _cmd_fingerprint(args: argparse.Namespace) -> int:
+    db_path = pathlib.Path(args.db).resolve() if args.db else DEFAULT_DB_PATH
+    if args.learn:
+        res = learn_helper_fingerprints(pathlib.Path(args.learn).resolve(), db_path=db_path)
+        print(json.dumps(res, indent=2))
+        return 0
+    if args.match:
+        res = match_helper_fingerprints(pathlib.Path(args.match).resolve(), db_path=db_path)
+        print(json.dumps(res, indent=2))
+        return 0
+    if not args.input:
+        print("error: provide <input> or --learn/--match", file=sys.stderr)
+        return 2
+    out_dir = pathlib.Path(args.out).resolve() if args.out else None
+    rep = fingerprint_input(pathlib.Path(args.input).resolve(), db_path=db_path, out_dir=out_dir)
+    if args.json:
+        print(json.dumps(rep, indent=2, ensure_ascii=False))
+        return 0
+    print(f"Assemblies: {rep['total_assemblies']} (game: {', '.join(rep['game_assemblies']) or '(none)'} | skip: {rep['skip_decompile_count']})")
+    print(f"UPM packages ({len(rep['upm_packages'])}): {', '.join(sorted(rep['upm_packages'].keys())) or '(none)'}")
+    print(f"Detected SDKs ({len(rep['detected_sdks'])}): {', '.join(rep['detected_sdks']) or '(none)'}")
+    print(f"Helper DB: {rep.get('helper_db_entries', 0)} entries ({db_path})")
+    if out_dir:
+        print(f"wrote {out_dir / 'fingerprint-report.json'}")
+        print(f"wrote {out_dir / 'suggested-manifest.json'}")
+    return 0
+
+
+def _cmd_export_project(args: argparse.Namespace) -> int:
+    summary = export_unity_project(
+        pathlib.Path(args.out_dir).resolve(),
+        pathlib.Path(args.dest).resolve(),
+        input_path=pathlib.Path(args.input).resolve() if args.input else None,
+        assetripper_export=pathlib.Path(args.assetripper_export).resolve() if args.assetripper_export else None,
+        unity_version=args.unity_version,
+    )
+    print(
+        f"exported Unity skeleton: {summary['dest_dir']} (Unity {summary['unity_version']}) | "
+        f"{summary['copied_cs_files']} .cs files | {summary['upm_package_count']} UPM deps | "
+        f"SDKs={len(summary['detected_sdks'])}"
+    )
+    return 0
+
+
 def _cmd_oracle(args: argparse.Namespace) -> int:
     return run_semantic_oracle(mode=args.mode, unity_editor=args.unity_editor, keep_temp=args.keep_temp)
 
@@ -255,6 +315,31 @@ def main(argv: list[str] | None = None) -> int:
     p_ver.add_argument("--unity-editor", default="auto")
     p_ver.add_argument("--apply", action="store_true", help="Keep the patch on disk if accepted")
     p_ver.set_defaults(func=_cmd_patch)
+
+    p_fix = sub.add_parser("fix", help="Run in-memory Roslyn SemanticModel fixed-point fixer on recovered C#")
+    p_fix.add_argument("out_dir", help="mobwind output folder")
+    p_fix.add_argument("--assembly", default="")
+    p_fix.add_argument("--unity-editor", default="auto")
+    p_fix.add_argument("--max-passes", type=int, default=4)
+    p_fix.add_argument("--dry-run", action="store_true")
+    p_fix.set_defaults(func=_cmd_fix)
+
+    p_fp = sub.add_parser("fingerprint", help="Fingerprint SDKs/UPM packages and maintain cross-game ARM64 helper DB")
+    p_fp.add_argument("input", nargs="?", default="", help="APK, extracted folder, global-metadata.dat, or mobwind output dir")
+    p_fp.add_argument("-o", "--out", default="", help="Optional directory to write fingerprint-report.json and suggested-manifest.json")
+    p_fp.add_argument("--learn", default="", help="Learn ARM64 helper mnemonic hashes from <out-dir>/gap-bundle.json")
+    p_fp.add_argument("--match", default="", help="Match <out-dir>/gap-bundle.json against learned helper DB")
+    p_fp.add_argument("--db", default="", help="Override fingerprint DB path (default ~/.mobwind/fingerprints.json)")
+    p_fp.add_argument("--json", action="store_true")
+    p_fp.set_defaults(func=_cmd_fingerprint)
+
+    p_exp = sub.add_parser("export-project", help="Generate a ready-to-open Unity project skeleton with manifest.json and Editor window")
+    p_exp.add_argument("out_dir", help="mobwind output folder")
+    p_exp.add_argument("--dest", required=True, help="Destination Unity project folder")
+    p_exp.add_argument("--input", default="", help="Optional original APK/folder for Unity version and UPM detection")
+    p_exp.add_argument("--assetripper-export", default="", help="Optional AssetRipper export for UnityEvent callback cross-check")
+    p_exp.add_argument("--unity-version", default="")
+    p_exp.set_defaults(func=_cmd_export_project)
 
     p_oracle = sub.add_parser("oracle", help="Run semantic round-trip oracle (decompile -> recompile -> compare)")
     p_oracle.add_argument("--mode", choices=("il", "arm64"), default="il", help="Round-trip mode: fast 'il' (default) or full 'arm64' IL2CPP compile+decompile")

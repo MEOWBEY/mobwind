@@ -6,5 +6,6 @@
     <Project Path="src/Rewind.Gui/Rewind.Gui.csproj" />
     <Project Path="src/Rewind.Lab/Rewind.Lab.csproj" />
     <Project Path="src/Rewind.Output/Rewind.Output.csproj" />
+    <Project Path="src/Rewind.RoslynFixer/Rewind.RoslynFixer.csproj" />
   </Folder>
 </Solution>
