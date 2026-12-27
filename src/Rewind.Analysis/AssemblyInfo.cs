@@ -22,3 +22,4 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("ClassConstructorSmoke")]
 
 [assembly: InternalsVisibleTo("RecoveryCacheBoundSmoke")]
+[assembly: InternalsVisibleTo("Rewind.Analysis.AllocateNullGuard.Tests")]

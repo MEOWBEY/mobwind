@@ -21,6 +21,7 @@ internal static partial class ConstructorFolding
     /// <param name="again">A second look, after other things were put back: only what is found now changes anything.</param>
     public static void Run(HMethod method, ProgramAnalysis program, MethodPipeline pipeline, bool again = false)
     {
+        EliminateAllocateNullGuards(method);
         // Later allocations first, so that an object created inside another constructor's statements has
         // already taken its final form when the outer one is compared.
         // (Folding a constructor with branches takes blocks away: what is gone is passed over.)
@@ -92,7 +93,7 @@ internal static partial class ConstructorFolding
             int lastStart = length == 0 ? at + 1 : Math.Min(firstMention, site.Count - length);
             for (int start = at + 1; start <= lastStart; start++)
             {
-                var unifier = new Unifier(created, constructor.Parameters.Length) { Constructor = constructor, Quiet = c => QuietConstructor(c, pipeline) };
+                var unifier = new Unifier(created, constructor.Parameters.Length) { Constructor = constructor, Quiet = c => QuietConstructor(c, pipeline), Pipeline = pipeline };
                 bool matched = true;
                 for (int k = 0; k < length && matched; k++)
                     matched = unifier.Statement(statements[k], site[start + k], k);
@@ -100,6 +101,7 @@ internal static partial class ConstructorFolding
                 {
                     unifier = other;
                     unifier.Quiet = c => QuietConstructor(c, pipeline);
+                    unifier.Pipeline = pipeline;
                     matched = true;
                 }
                 if (!matched || !unifier.ArgumentsAreValid(site, start, length)) continue;
@@ -242,7 +244,7 @@ internal static partial class ConstructorFolding
         bool This(HExpr e) => e is HArg { Index: < 0 };
         bool Created(HExpr e) => e is HLocal l && ReferenceEquals(l.Variable, created);
 
-        var unifier = new Unifier(created, parameters);
+        var unifier = new Unifier(created, parameters) { Pipeline = pipeline };
         for (int a = 0; a < length;)
         {
             if (Filled(statements[a], This) == null)
@@ -297,7 +299,7 @@ internal static partial class ConstructorFolding
                   ScheduledConstructorReads.TryGatherGetters(method.Method, site, at, created, template.Count - 1,
                       objectType, pipeline.CoreBody, out picked))) continue;
             var gathered = picked.Select(i => site[i]).ToList();
-            var unifier = new Unifier(created, ctor.Parameters.Length) { Constructor = ctor, Quiet = c => QuietConstructor(c, pipeline) };
+            var unifier = new Unifier(created, ctor.Parameters.Length) { Constructor = ctor, Quiet = c => QuietConstructor(c, pipeline), Pipeline = pipeline };
             bool match = true;
             for (int k = 0; k < picked.Count && match; k++)
                 match = unifier.Statement(template[k], gathered[k], k);
@@ -373,13 +375,14 @@ internal static partial class ConstructorFolding
             for (int j = picked[0]; j < picked[^1]; j++)
                 if (!picked.Contains(j) && site[j] is HAssign { Value: HLocal { Variable: var kept } }) moved.Add(kept);
             if (gathered.Any(s => s is HAssign { Target: HLocal { Variable: var given } } && moved.Contains(given))) continue;
-            var unifier = new Unifier(created, constructor.Parameters.Length) { Constructor = constructor, Quiet = c => QuietConstructor(c, pipeline) };
+            var unifier = new Unifier(created, constructor.Parameters.Length) { Constructor = constructor, Quiet = c => QuietConstructor(c, pipeline), Pipeline = pipeline };
             bool matched = true;
             for (int k = 0; k < length && matched; k++) matched = unifier.Statement(statements[k], gathered[k], k);
             if (!matched && Reordered(statements, length, gathered, 0, created, constructor.Parameters.Length, pipeline) is { } other)
             {
                 unifier = other;
                 unifier.Quiet = c => QuietConstructor(c, pipeline);
+                unifier.Pipeline = pipeline;
                 matched = true;
             }
             if (!matched || !unifier.ArgumentsAreValid(gathered, 0, length)) continue;
@@ -779,6 +782,7 @@ internal static partial class ConstructorFolding
         HConv c => ReadsMemory(c.Operand),
         HTypeExpr t => ReadsMemory(t.Operand),
         HMethodPointer { VirtualOn: not null } => true,
+        HNewObject n => n.Arguments.Any(ReadsMemory),
         HSelect s => ReadsMemory(s.Condition) || ReadsMemory(s.WhenTrue) || ReadsMemory(s.WhenFalse),
         _ => false,
     };
@@ -796,6 +800,15 @@ internal static partial class ConstructorFolding
 
         /// <summary>A constructor call that does nothing but fill the object it runs on (see QuietConstructor).</summary>
         public Func<HCall, bool>? Quiet;
+
+        /// <summary>Pipeline used to verify that an inline value-type constructor argument only stores fields.</summary>
+        public MethodPipeline? Pipeline;
+
+        private bool IsPlainArgument(HExpr value) =>
+            HirBuilder.IsPure(value) ||
+            (!NoWrittenStructs && Pipeline != null && value is HNewObject { Type: { IsValueType: true } madeType } made &&
+             made.Arguments.All(IsPlainArgument) &&
+             StructFolding.OnlyStores(made.Constructor, madeType, Pipeline));
 
         /// <summary>What a test of the constructor comes to with the values found for its parameters; null when that is not certain.</summary>
         public bool? Decides(HExpr condition)
@@ -820,7 +833,7 @@ internal static partial class ConstructorFolding
         /// <summary>Whether a statement found does nothing but fill the new object (nothing else can see it yet).</summary>
         public bool Inert(HStmt s) => s switch
         {
-            HAssign { Target: HField { Object: { } o }, Value: var value } => IsCreated(o) && HirBuilder.IsPure(value),
+            HAssign { Target: HField { Object: { } o }, Value: var value } => IsCreated(o) && IsPlainArgument(value),
             HEval { Expression: HCall { Method: { Name: ".ctor" } m, This: { } o } call } =>
                 IsCreated(o) && ((m.Parameters.Length == 0 && m.DeclaringType.BaseType == null) || Quiet?.Invoke(call) == true),
             _ => false,
@@ -1104,7 +1117,7 @@ internal static partial class ConstructorFolding
                 case HArg a:
                     if (a.Index >= Arguments.Length) return false;
                     if (Arguments[a.Index] is { } bound) return HirCleanup.Same(bound, site);
-                    if (!HirBuilder.IsPure(site) || MentionsCreated(site)) return false;
+                    if (!IsPlainArgument(site) || MentionsCreated(site)) return false;
                     Arguments[a.Index] = site;
                     _boundAt[a.Index] = _statement;
                     return true;

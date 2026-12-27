@@ -71,6 +71,8 @@ public static partial class HelperShapes
                 found.Add($"{rectangular} rank-two array getters");
             if (AddArm64NativeUnwind(model, context, helpers) is > 0 and var unwinds)
                 found.Add($"{unwinds} LLVM _Unwind_Resume entries");
+            if (Arm64SemanticHelpers.Identify(model, context, helpers) is > 0 and var semantic)
+                found.Add($"{semantic} semantic ARM64 helpers");
             return found.Count == 0 ? null : "shapes:   found by their code: " + string.Join("; ", found);
         }
         if (!NoWidened && AddWidenedTargets(model, context, code, helpers) is > 0 and var widened)

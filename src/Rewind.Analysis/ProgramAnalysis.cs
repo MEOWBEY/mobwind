@@ -1,6 +1,7 @@
 // Modified by xob0t (2026): slot-specialized invokers.
 using Rewind.Analysis.Abi;
 using Rewind.Analysis.Ir;
+using Rewind.Analysis.Recover;
 using Rewind.Analysis.Runtime;
 using Rewind.Analysis.X64;
 using Rewind.Model;
@@ -38,6 +39,10 @@ public sealed partial class ProgramAnalysis
     private MetadataInitializerAbi? _metadataInitializerAbi;
 
     private readonly Dictionary<ulong, OutlinedCleanup?> _outlinedCleanups = [];
+    private InterproceduralFacts? _facts;
+
+    /// <summary>Thread-safe, cycle-safe interprocedural facts over recovered methods.</summary>
+    public InterproceduralFacts Facts => _facts ??= new InterproceduralFacts(this);
 
     /// <summary>A proved native cleanup body; the caller's frame and exception edge are checked by OutlinedCleanups.</summary>
     public OutlinedCleanup? OutlinedCleanupAt(ulong address)

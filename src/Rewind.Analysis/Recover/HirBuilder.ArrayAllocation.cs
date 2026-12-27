@@ -31,6 +31,37 @@ public sealed partial class HirBuilder
         // may already have been materialized, but an actual managed array length remains bounded.
         if (value.Op == Op.Load && value.Type == VT.I32 && value.In.Length == 1 &&
             ResolvePlace(value.In[0], 4) is PArrayLength) return true;
-        return Eval(value) is SVal { Expr: HArrayLength };
+        // Inspect direct call producers before Eval(value) materializes them as an HLocal snapshot.
+        if (TryMatchKnownNonNegativeCall(value)) return true;
+        return Eval(value) is SVal { Expr: var expr } && IsKnownNonNegativeLength(expr);
+    }
+
+    private bool TryMatchKnownNonNegativeCall(Node value)
+    {
+        Node cur = value;
+        for (int i = 0; i < 4; i++)
+        {
+            if (cur.Op is Op.ZExt or Op.Trunc && cur.In.Length == 1) { cur = cur.In[0]; continue; }
+            if (cur.Op == Op.Proj && cur.In.Length >= 1 && cur.In[0].Op == Op.Call) { cur = cur.In[0]; break; }
+            break;
+        }
+        if (cur is not { Op: Op.Call, Aux: CallInfo { Indirect: false, Intrinsic: null, Target: var target } })
+            return false;
+        CallTarget resolved = _p.Resolve(target);
+        if (resolved.Methods.Count != 1 || resolved.Insts.Count != 0) return false;
+        var method = resolved.Methods[0];
+        if (ReferenceEquals(method, _method)) return false;
+        return InterproceduralFacts.IsKnownNonNegativeMethod(method) ||
+               _p.Facts.IsProvenNonNegativeInt32(method);
+    }
+
+    private bool IsKnownNonNegativeLength(HExpr expr)
+    {
+        if (InterproceduralFacts.IsKnownNonNegativeBclOrUnity(expr)) return true;
+        // Delegate user-defined getters/helpers to the bounded, cycle-safe interprocedural analyzer.
+        if (expr is HCall { Method: var method } && !ReferenceEquals(method, _method) &&
+            _p.Facts.IsProvenNonNegativeInt32(method))
+            return true;
+        return false;
     }
 }
