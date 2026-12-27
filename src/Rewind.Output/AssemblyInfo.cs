@@ -9,3 +9,4 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("VirtualDelegateDupSmoke")]
 
 [assembly: InternalsVisibleTo("EmitterNumericLocalSmoke")]
+[assembly: InternalsVisibleTo("Rewind.Output.UnityCompat.Tests")]
