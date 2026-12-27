@@ -36,6 +36,8 @@ public sealed class GuiSettings
     public bool SanitizeNames { get; set; } = true;
     public bool UnityCompat { get; set; } = true;
     public bool EmitAsmdef { get; set; } = true;
+    public bool AutoFix { get; set; } = true;
+    public bool UseUnityEditorRefs { get; set; } = true;
     public int Threads { get; set; }
     public bool Verbose { get; set; }
 }

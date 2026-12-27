@@ -137,6 +137,26 @@
                 </StackPanel>
               </DockPanel>
             </Border>
+            <Border Style="{StaticResource M3.Row}" Visibility="{Binding IsPipeline, Converter={StaticResource Visible}}">
+              <DockPanel>
+                <ToggleButton DockPanel.Dock="Right" Style="{StaticResource M3.Switch}" IsChecked="{Binding AutoFix}" AutomationProperties.Name="Auto-fix with Roslyn" Margin="16,0,0,0" />
+                <materialDesign:PackIcon DockPanel.Dock="Left" Kind="AutoFix" Style="{StaticResource M3.RowIcon}" />
+                <StackPanel VerticalAlignment="Center">
+                  <TextBlock Text="Auto-fix with Roslyn (Rewind.RoslynFixer)" Style="{StaticResource M3.BodyLarge}" />
+                  <TextBlock Text="Fixes CS0619, CS0122, CS0165, CS0266, and CS0104 via SemanticModel" Style="{StaticResource M3.Supporting}" />
+                </StackPanel>
+              </DockPanel>
+            </Border>
+            <Border Style="{StaticResource M3.Row}" Visibility="{Binding IsPipeline, Converter={StaticResource Visible}}">
+              <DockPanel>
+                <ToggleButton DockPanel.Dock="Right" Style="{StaticResource M3.Switch}" IsChecked="{Binding UseUnityEditorRefs}" AutomationProperties.Name="Use installed Unity Editor references" Margin="16,0,0,0" />
+                <materialDesign:PackIcon DockPanel.Dock="Left" Kind="Unity" Style="{StaticResource M3.RowIcon}" />
+                <StackPanel VerticalAlignment="Center">
+                  <TextBlock Text="Use installed Unity Editor references" Style="{StaticResource M3.BodyLarge}" />
+                  <TextBlock Text="Eliminates fake compile errors from stripped IL2CPP DLLs" Style="{StaticResource M3.Supporting}" />
+                </StackPanel>
+              </DockPanel>
+            </Border>
             <Border Style="{StaticResource M3.Row}">
               <DockPanel>
                 <ToggleButton DockPanel.Dock="Right" Style="{StaticResource M3.Switch}" IsChecked="{Binding WriteSource}" AutomationProperties.Name="Write C# source" Margin="16,0,0,0" />
@@ -478,6 +498,27 @@
               <StackPanel Orientation="Horizontal">
                 <materialDesign:PackIcon Kind="FileDocumentOutline" Style="{StaticResource M3.Icon}" />
                 <TextBlock Text="Recovery report" />
+              </StackPanel>
+            </Button>
+            <Button Style="{StaticResource M3.TextButton}" Command="{Binding RunRoslynFixCommand}" AutomationProperties.Name="Run Roslyn fixer" Foreground="{Binding (TextElement.Foreground), RelativeSource={RelativeSource AncestorType=Border}}"
+                    Visibility="{Binding CanRunPostTools, Converter={StaticResource Visible}}">
+              <StackPanel Orientation="Horizontal">
+                <materialDesign:PackIcon Kind="AutoFix" Style="{StaticResource M3.Icon}" />
+                <TextBlock Text="Roslyn Fix" />
+              </StackPanel>
+            </Button>
+            <Button Style="{StaticResource M3.TextButton}" Command="{Binding RunFingerprintCommand}" AutomationProperties.Name="Fingerprint SDKs and packages" Foreground="{Binding (TextElement.Foreground), RelativeSource={RelativeSource AncestorType=Border}}"
+                    Visibility="{Binding CanRunPostTools, Converter={StaticResource Visible}}">
+              <StackPanel Orientation="Horizontal">
+                <materialDesign:PackIcon Kind="Fingerprint" Style="{StaticResource M3.Icon}" />
+                <TextBlock Text="Fingerprint SDKs" />
+              </StackPanel>
+            </Button>
+            <Button Style="{StaticResource M3.TextButton}" Command="{Binding ExportUnityProjectCommand}" AutomationProperties.Name="Export Unity project skeleton" Foreground="{Binding (TextElement.Foreground), RelativeSource={RelativeSource AncestorType=Border}}"
+                    Visibility="{Binding CanRunPostTools, Converter={StaticResource Visible}}">
+              <StackPanel Orientation="Horizontal">
+                <materialDesign:PackIcon Kind="PackageVariantClosed" Style="{StaticResource M3.Icon}" />
+                <TextBlock Text="Export Unity Project" />
               </StackPanel>
             </Button>
           </WrapPanel>

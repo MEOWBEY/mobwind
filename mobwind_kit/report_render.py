@@ -253,7 +253,7 @@ const kpis = [
   {{ label: 'Roslyn Errors', val: S.compile_errors_total.toLocaleString(), sub: `refs=${{S.reference_mode || 'stripped'}} • Pass2=${{S.compile_errors_pass2}}`, cls: Math.max(0, S.compile_errors_total - S.compile_errors_stripped_attr) === 0 ? 'kpi-ok' : 'kpi-warn' }},
   {{ label: 'Active (Reachable)', val: S.reachable_files != null ? `${{S.reachable_files}} / ${{S.total_source_files}}` : 'n/a', sub: S.reachable_compile_errors != null ? `${{S.reachable_compile_errors}} active compile err` : 'run mobwind reachability', cls: S.reachable_compile_errors === 0 ? 'kpi-ok' : 'kpi-warn' }},
   {{ label: 'Runtime Bombs', val: S.runtime_bombs_total.toLocaleString(), sub: `P0 critical: ${{S.runtime_bombs_p0}}`, cls: S.runtime_bombs_p0 === 0 ? 'kpi-ok' : 'kpi-err' }},
-  {{ label: 'Unity Compat Fixes', val: (S.unity_compat_rewrites || 0).toLocaleString(), sub: `Missing scripts: ${{S.unity_missing_scripts}}`, cls: '' }},
+  {{ label: 'Unity Compat Fixes', val: (S.unity_compat_rewrites || 0).toLocaleString(), sub: `RoslynFixer=${{S.roslyn_fixer_fixes || 0}} • Missing scripts=${{S.unity_missing_scripts}}`, cls: '' }},
 ];
 document.getElementById('kpiGrid').innerHTML = kpis.map(k => `
   <div class="card">
@@ -295,6 +295,17 @@ if ((R.stages || []).length) {{
   </div>`).join('');
 }} else {{
   document.getElementById('stagesCard').style.display = 'none';
+}}
+if (R.fingerprint && ((R.fingerprint.detected_sdks || []).length || Object.keys(R.fingerprint.upm_packages || {{}}).length)) {{
+  const fpCard = document.createElement('section');
+  fpCard.className = 'card';
+  fpCard.style.marginBottom = '20px';
+  const chips = [
+    ...Object.keys(R.fingerprint.upm_packages || {{}}).map(p => `<span class="stage ok mono">${{esc(p)}}</span>`),
+    ...(R.fingerprint.detected_sdks || []).map(s => `<span class="stage">${{esc(s)}}</span>`),
+  ].join('');
+  fpCard.innerHTML = `<h2><span>Detected UPM Packages &amp; SDKs</span><span class="sub">${{R.fingerprint.skip_decompile_count || 0}} skippable library assemblies</span></h2><div class="stage-list">${{chips}}</div>`;
+  document.getElementById('stagesCard').insertAdjacentElement('afterend', fpCard);
 }}
 
 let activeSev = 'ALL';

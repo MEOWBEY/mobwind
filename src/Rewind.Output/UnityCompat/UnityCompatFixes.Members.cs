@@ -229,7 +229,7 @@ internal static partial class UnityCompatFixes
                 foreach (IfElseStatement ifStmt in body.Descendants.OfType<IfElseStatement>().ToList())
                 {
                     if (ifStmt.Parent is not BlockStatement parentBlock) continue;
-                    if (!TryMatchInlinedListAdd(ifStmt, out Expression? listTarget, out Expression? addArg))
+                    if (!TryMatchInlinedListAdd(ifStmt, out Expression? listTarget, out Expression? addArg, out List<Statement>? setupStmts))
                         continue;
 
                     string listName = listTarget!.ToString();
@@ -244,6 +244,11 @@ internal static partial class UnityCompatFixes
                     var countAliases = FindPostAddCountAliases(ifStmt, listName, body);
                     Statement? anchor = addStmt;
                     ifStmt.ReplaceWith(addStmt);
+                    if (setupStmts != null)
+                    {
+                        foreach (Statement setup in setupStmts)
+                            parentBlock.Statements.InsertBefore(addStmt, setup.Clone());
+                    }
                     foreach (string aliasName in aliases)
                     {
                         var aliasStmt = new ExpressionStatement(
@@ -282,10 +287,12 @@ internal static partial class UnityCompatFixes
     private static bool TryMatchInlinedListAdd(
         IfElseStatement ifStmt,
         out Expression? listTarget,
-        out Expression? addArg)
+        out Expression? addArg,
+        out List<Statement>? setupStmts)
     {
         listTarget = null;
         addArg = null;
+        setupStmts = null;
         if (ifStmt.TrueStatement == null || ifStmt.FalseStatement == null)
             return false;
 
@@ -308,7 +315,8 @@ internal static partial class UnityCompatFixes
         if (string.IsNullOrEmpty(listName))
             return false;
 
-        // True branch must assign `<list>._size = ...` and store into an indexer `<arr>[...] = ...`.
+        // True branch must assign `<list>._size = ...` and store into an indexer `<arr>[...] = ...`
+        // (or a struct element field `<arr>[...].field = ...`).
         bool hasSizeAssign = ifStmt.TrueStatement.DescendantsAndSelf.OfType<AssignmentExpression>()
             .Any(ae => ae.Operator == AssignmentOperatorType.Assign &&
                        ae.Left is MemberReferenceExpression { MemberName: "_size" } l &&
@@ -318,12 +326,39 @@ internal static partial class UnityCompatFixes
 
         bool hasIndexerAssign = ifStmt.TrueStatement.DescendantsAndSelf.OfType<AssignmentExpression>()
             .Any(ae => ae.Operator == AssignmentOperatorType.Assign &&
-                       ae.Left is IndexerExpression);
+                       (ae.Left is IndexerExpression ||
+                        ae.Left is MemberReferenceExpression { Target: IndexerExpression }));
         if (!hasIndexerAssign)
             return false;
 
+        // Collect pure struct-field setup statements before `<list>.AddWithResize(item)` in FalseStatement
+        // (e.g. `item.name = name; item.parameters = parameters;`).
+        var arg = resizeCall.Arguments.First();
+        if (ifStmt.FalseStatement is BlockStatement fb && arg is IdentifierExpression argId)
+        {
+            var collected = new List<Statement>();
+            foreach (Statement stmt in fb.Statements)
+            {
+                if (stmt is ExpressionStatement { Expression: InvocationExpression inv } && inv == resizeCall)
+                    break;
+                if (stmt is ExpressionStatement
+                    {
+                        Expression: AssignmentExpression
+                        {
+                            Operator: AssignmentOperatorType.Assign,
+                            Left: MemberReferenceExpression { Target: IdentifierExpression lhsId }
+                        }
+                    } && lhsId.Identifier == argId.Identifier)
+                {
+                    collected.Add(stmt);
+                }
+            }
+            if (collected.Count > 0)
+                setupStmts = collected;
+        }
+
         listTarget = candidateTarget;
-        addArg = resizeCall.Arguments.First();
+        addArg = arg;
         return true;
     }
 

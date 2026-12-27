@@ -79,6 +79,8 @@ public sealed partial class DecompileViewModel : ObservableObject
         _sanitizeNames = settings.SanitizeNames;
         _unityCompat = settings.UnityCompat;
         _emitAsmdef = settings.EmitAsmdef;
+        _autoFix = settings.AutoFix;
+        _useUnityEditorRefs = settings.UseUnityEditorRefs;
         _verbose = settings.Verbose;
 
         CSharpChoices =
@@ -176,7 +178,7 @@ public sealed partial class DecompileViewModel : ObservableObject
 
     public string CommandDescription => Command switch
     {
-        RewindCommand.UnityPipeline => "Runs the full unified pipeline in one click: metadata preflight, auto game-assembly selection, decompile (--unity-compat), .asmdef generation, Roslyn & runtime-bomb gates, and an interactive HTML dashboard.",
+        RewindCommand.UnityPipeline => "One-click full pipeline: metadata preflight, UPM/SDK fingerprinting, decompile (--unity-compat), .asmdef, in-memory Roslyn auto-fix, real Unity reference compile check, reachability ranking, quality gates, and HTML dashboard.",
         RewindCommand.Info => "Shows what the input is, which Unity version and metadata version it uses, its assemblies, and whether mobwind can read it. Writes nothing.",
         RewindCommand.Dump => "Writes dump.cs: every type and member, with addresses and offsets.",
         _ => "Rebuilds the game's .NET assemblies with recovered method bodies, writes C# source, and lists incomplete methods in recovery-report.tsv.",
@@ -262,6 +264,14 @@ public sealed partial class DecompileViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CommandLine))]
     private bool _emitAsmdef = true;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CommandLine))]
+    private bool _autoFix = true;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CommandLine))]
+    private bool _useUnityEditorRefs = true;
 
     public IReadOnlyList<Choice<int>> ThreadChoices { get; }
 
@@ -463,6 +473,8 @@ public sealed partial class DecompileViewModel : ObservableObject
             foreach (string name in ChosenAssemblies()) args.AddRange(["--assembly", name]);
         if (!UnityCompat) args.Add("--no-unity-compat");
         if (!EmitAsmdef) args.Add("--no-asmdef");
+        if (!AutoFix) args.Add("--no-auto-fix");
+        args.AddRange(["--unity-editor", UseUnityEditorRefs ? "auto" : "none"]);
         if (CSharp.Value is not ("latest" or "9")) args.AddRange(["--csharp", CSharp.Value]);
         if (Threads.Value > 0) args.AddRange(["--threads", Threads.Value.ToString(CultureInfo.InvariantCulture)]);
         if (Unity.Trim().Length > 0) args.AddRange(["--unity-version", Unity.Trim()]);
@@ -542,6 +554,7 @@ public sealed partial class DecompileViewModel : ObservableObject
     // ---- Running
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanRunPostTools))]
     private bool _isRunning;
 
     [ObservableProperty]
@@ -588,7 +601,10 @@ public sealed partial class DecompileViewModel : ObservableObject
     private bool _canOpenDashboard;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanRunPostTools))]
     private string _lastOutput = "";
+
+    public bool CanRunPostTools => !IsRunning && !string.IsNullOrWhiteSpace(LastOutput) && Directory.Exists(LastOutput);
 
     [RelayCommand]
     private async Task Run()
@@ -697,6 +713,8 @@ public sealed partial class DecompileViewModel : ObservableObject
         _s.SanitizeNames = SanitizeNames;
         _s.UnityCompat = UnityCompat;
         _s.EmitAsmdef = EmitAsmdef;
+        _s.AutoFix = AutoFix;
+        _s.UseUnityEditorRefs = UseUnityEditorRefs;
         _s.Threads = Threads.Value;
         _s.Verbose = Verbose;
         _s.RecentInputs.RemoveAll(r => string.Equals(r, input, StringComparison.OrdinalIgnoreCase));
@@ -838,11 +856,16 @@ public sealed partial class DecompileViewModel : ObservableObject
                             long bombsP0 = s.TryGetProperty("runtime_bombs_p0", out var bp) ? bp.GetInt64() : 0;
                             long p0 = s.TryGetProperty("tiers", out var tr) && tr.TryGetProperty("P0", out var p0e) ? p0e.GetInt64() : 0;
                             long p1 = s.TryGetProperty("tiers", out var tr2) && tr2.TryGetProperty("P1", out var p1e) ? p1e.GetInt64() : 0;
+                            long fx = s.TryGetProperty("roslyn_fixer_fixes", out var fxe) ? fxe.GetInt64() : 0;
+                            string reachText = s.TryGetProperty("reachable_files", out var rfe) && rfe.ValueKind == JsonValueKind.Number
+                                && s.TryGetProperty("total_source_files", out var tse) && tse.ValueKind == JsonValueKind.Number
+                                ? $" • Active: {rfe.GetInt64()}/{tse.GetInt64()}"
+                                : "";
                             OutcomePercent = double.NaN;
                             OutcomePercent = Math.Round(pct, 1);
                             big = pct.ToString("F1", CultureInfo.CurrentCulture) + "%";
                             title = $"{readiness.Replace('_', ' ')} — {clean:N0} of {withBody:N0} methods recovered";
-                            detail.Add($"Tiers: P0={p0}, P1={p1} • Roslyn errors: {ce} • Runtime bombs: {bombs} (P0={bombsP0})");
+                            detail.Add($"Tiers: P0={p0}, P1={p1} • Roslyn errors: {ce} (auto-fixed: {fx}){reachText} • Bombs: {bombs} (P0={bombsP0})");
                         }
                     }
                     catch (Exception e) when (e is IOException or JsonException)
@@ -923,6 +946,64 @@ public sealed partial class DecompileViewModel : ObservableObject
 
     [RelayCommand]
     private void OpenDashboard() => Shell.OpenFile(Path.Combine(LastOutput, "MOBWIND-DASHBOARD.html"));
+
+    [RelayCommand]
+    private Task RunRoslynFix() => RunMobwindSubcommand(
+        "Roslyn Fix",
+        ["fix", LastOutput, "--unity-editor", UseUnityEditorRefs ? "auto" : "none"]);
+
+    [RelayCommand]
+    private Task RunFingerprint()
+    {
+        string target = InputExists(out string resolved) ? resolved : LastOutput;
+        return RunMobwindSubcommand("Fingerprint SDKs", ["fingerprint", target, "-o", LastOutput]);
+    }
+
+    [RelayCommand]
+    private Task ExportUnityProject()
+    {
+        string? dest = Shell.PickFolder("Export Unity project skeleton to...", OutputRoot);
+        if (string.IsNullOrWhiteSpace(dest)) return Task.CompletedTask;
+        var subArgs = new List<string> { "export-project", LastOutput, "--dest", dest };
+        if (InputExists(out string resolved)) subArgs.AddRange(["--input", resolved]);
+        return RunMobwindSubcommand("Export Unity Project", [.. subArgs]);
+    }
+
+    private async Task RunMobwindSubcommand(string title, string[] subArgs)
+    {
+        if (!CanRunPostTools) return;
+        string? py = PipelineLocator.FindPython(_s.PythonPath);
+        string? script = PipelineLocator.FindScript();
+        if (py == null || script == null)
+        {
+            _messages.Enqueue(py == null ? "Python 3 was not found on PATH." : "mobwind.py was not found next to the app.");
+            return;
+        }
+        Lines.Add(new LogLine($"> python mobwind.py {CliRunner.Display(subArgs)}", LineKind.Command));
+        Phase = title;
+        IsRunning = true;
+        _clock.Restart();
+        _flush.Start();
+        _cancel = new CancellationTokenSource();
+        int exit;
+        try
+        {
+            exit = await CliRunner.RunAsync(py, [script, .. subArgs], (text, error) => _incoming.Enqueue((text, error)), _s.LowerPriority, _cancel.Token);
+        }
+        catch (Exception e) when (e is Win32Exception or InvalidOperationException or IOException)
+        {
+            exit = -1;
+            _incoming.Enqueue(("error: " + e.Message, true));
+        }
+        _clock.Stop();
+        _flush.Stop();
+        Flush();
+        _cancel.Dispose();
+        _cancel = null;
+        IsRunning = false;
+        Phase = "";
+        _messages.Enqueue(exit == 0 ? $"{title} completed." : $"{title} exited with code {exit}.");
+    }
 
     [RelayCommand]
     private async Task CopyLog()

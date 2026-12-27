@@ -93,6 +93,7 @@ def build_unified_report(
     gap_bundle = _read_json(out_dir / "gap-bundle.json") or {}
     reach = _read_json(out_dir / "reachability-report.json") or {}
     fixer = _read_json(out_dir / "roslyn-fixer-report.json") or {}
+    fp = _read_json(out_dir / "fingerprint-report.json") or {}
 
     # 1. Per-assembly recovery counts from recovery-evidence.jsonl
     asm_stats: dict[str, dict] = {}
@@ -466,6 +467,11 @@ def build_unified_report(
             "total_fixes": fixer.get("total_fixes"),
             "fixes_by_rule": fixer.get("fixes_by_rule"),
         } if isinstance(fixer, dict) and fixer else {},
+        "fingerprint": {
+            "upm_packages": fp.get("upm_packages") or {},
+            "detected_sdks": fp.get("detected_sdks") or [],
+            "skip_decompile_count": fp.get("skip_decompile_count") or 0,
+        } if isinstance(fp, dict) and fp else {},
         "diagnostics": diagnostics,
         "diagnostics_truncated": len(diagnostics) >= max_diagnostics,
         "stages": stages or [],

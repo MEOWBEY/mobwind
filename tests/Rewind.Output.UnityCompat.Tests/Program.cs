@@ -146,4 +146,40 @@ AstType ListOf(string elem) => new SimpleType("List", new PrimitiveType(elem));
     Assert(output.Contains("a[i] = v;", StringComparison.Ordinal) && output.Contains("Log(v);", StringComparison.Ordinal), "Negative case untouched", output);
 }
 
+// 5. Struct-element List<FBLaterEvent>.Add(item) (FireBaseMan.cs shape) preserves setup stores.
+{
+    var tree = new SyntaxTree();
+    var cls = new TypeDeclaration { Name = "FireBaseMan" };
+    var body = new BlockStatement();
+    body.Add(new VariableDeclarationStatement(new SimpleType("FBLaterEvent"), "item"));
+    body.Add(new VariableDeclarationStatement(new SimpleType("List", new SimpleType("FBLaterEvent")), "laterEvents2", new IdentifierExpression("_laterEvents")));
+    body.Add(new VariableDeclarationStatement(new SimpleType("FBLaterEvent").MakeArrayType(), "items", new MemberReferenceExpression(new IdentifierExpression("laterEvents2"), "_items")));
+    body.Add(new ExpressionStatement(new UnaryOperatorExpression(UnaryOperatorType.PostIncrement, new MemberReferenceExpression(new IdentifierExpression("laterEvents2"), "_version"))));
+    body.Add(new VariableDeclarationStatement(new PrimitiveType("int"), "count", new MemberReferenceExpression(new IdentifierExpression("laterEvents2"), "Count")));
+    body.Add(new IfElseStatement(
+        new BinaryOperatorExpression(
+            new CastExpression(new PrimitiveType("uint"), new MemberReferenceExpression(new IdentifierExpression("items"), "Length")),
+            BinaryOperatorType.GreaterThan,
+            new CastExpression(new PrimitiveType("uint"), new IdentifierExpression("count"))),
+        new BlockStatement
+        {
+            new ExpressionStatement(new AssignmentExpression(new MemberReferenceExpression(new IdentifierExpression("laterEvents2"), "_size"), new BinaryOperatorExpression(new IdentifierExpression("count"), BinaryOperatorType.Add, new PrimitiveExpression(1)))),
+            new ExpressionStatement(new AssignmentExpression(new MemberReferenceExpression(new IndexerExpression(new IdentifierExpression("items"), new IdentifierExpression("count")), "name"), new IdentifierExpression("name"))),
+            new ExpressionStatement(new AssignmentExpression(new MemberReferenceExpression(new IndexerExpression(new IdentifierExpression("items"), new IdentifierExpression("count")), "parameters"), new IdentifierExpression("parameters"))),
+        },
+        new BlockStatement
+        {
+            new ExpressionStatement(new AssignmentExpression(new MemberReferenceExpression(new IdentifierExpression("item"), "name"), new IdentifierExpression("name"))),
+            new ExpressionStatement(new AssignmentExpression(new MemberReferenceExpression(new IdentifierExpression("item"), "parameters"), new IdentifierExpression("parameters"))),
+            new ExpressionStatement(new InvocationExpression(new MemberReferenceExpression(new IdentifierExpression("laterEvents2"), "AddWithResize"), new IdentifierExpression("item"))),
+        }));
+    cls.Members.Add(new MethodDeclaration { Name = "Send", ReturnType = new PrimitiveType("void"), Body = body });
+    tree.Members.Add(cls);
+    string output = Apply(tree);
+    Assert(output.Contains("item.name = name;", StringComparison.Ordinal), "Struct Add preserved item.name setup", output);
+    Assert(output.Contains("item.parameters = parameters;", StringComparison.Ordinal), "Struct Add preserved item.parameters setup", output);
+    Assert(output.Contains("laterEvents2.Add(item);", StringComparison.Ordinal), "Struct Add folded", output);
+    Assert(!output.Contains("_items", StringComparison.Ordinal) && !output.Contains("AddWithResize", StringComparison.Ordinal), "Struct Add removed _items and AddWithResize", output);
+}
+
 Console.WriteLine($"ALL {passed} ASSERTIONS PASSED.");
